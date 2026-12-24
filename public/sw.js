@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aurex-music-v4';
+const CACHE_NAME = 'aurex-music-v5';
 const IMAGE_CACHE = 'aurex-art-v1';
 const AUDIO_CACHE = 'aurex-audio-v1';
 const MAX_AUDIO_CACHE = 12;
@@ -133,9 +133,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Bypass live search / metadata / lyrics API calls
+  // Bypass live search / metadata / lyrics API calls and APK downloads
   if (
     url.pathname.startsWith('/api/') ||
+    url.pathname.toLowerCase().endsWith('.apk') ||
     url.hostname.includes('lrclib.net') ||
     url.hostname.includes('itunes.apple.com')
   ) {

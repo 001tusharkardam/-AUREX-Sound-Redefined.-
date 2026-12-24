@@ -21,6 +21,8 @@ android/keystore.properties
 *.keystore
 *.jks
 *.apk
+!releases/
+!releases/AUREX.apk
 
 # Editor directories and files
 .vscode/*
