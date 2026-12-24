@@ -17,9 +17,11 @@ import {
   ChevronUp,
   Clock,
   Sparkles,
-  Gauge
+  Gauge,
+  SlidersHorizontal
 } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
+import { getTrackQualityDisplay } from '../services/musicApi';
 
 const FALLBACK_ART = 'https://c.saavncdn.com/423/Arijit-Singh-All-Time-Best-Hindi-Hit-Love-Songs-Collection-Hindi-2026-20261008160834-500x500.jpg';
 
@@ -36,6 +38,7 @@ export default function PlayerBar() {
     repeatMode,
     playbackRate,
     audioQuality,
+    audioFx,
     sleepTimer,
     likedTrackIds,
     isExpandedPlayerOpen,
@@ -50,6 +53,7 @@ export default function PlayerBar() {
     toggleMute,
     toggleLike,
     setPlaybackRate,
+    setIsAudioStudioOpen,
     setTimerMinutes,
     setIsShuffle,
     setRepeatMode,
@@ -134,6 +138,8 @@ export default function PlayerBar() {
   };
 
   const speedOptions = [0.75, 1.0, 1.25, 1.5, 2.0];
+  const qualityDisplay = getTrackQualityDisplay(currentTrack, audioQuality);
+  const dspActive = Boolean(audioFx?.eqEnabled || audioFx?.loudnessNorm);
   const timerOptions = [
     { label: 'Off', val: null },
     { label: '15 min', val: 15 },
@@ -200,10 +206,18 @@ export default function PlayerBar() {
           >
             <div className="title-row">
               <span className="player-title">{currentTrack.title}</span>
-              <span className="hd-audio-pill" title="Ultra HD Studio Quality Stream">
+              <button
+                type="button"
+                className="hd-audio-pill"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsAudioStudioOpen(true);
+                }}
+                title="Change Streaming Quality & Equalizer"
+              >
                 <Sparkles size={10} />
-                <span>{audioQuality} HD</span>
-              </span>
+                <span>{qualityDisplay.shortLabel}</span>
+              </button>
             </div>
             <div className="artist-sub-row">
               <span className="player-artist">{currentTrack.artist}</span>
@@ -280,6 +294,15 @@ export default function PlayerBar() {
 
         {/* Right Aux Controls */}
         <div className="player-right" ref={menusRef}>
+          {/* Studio Audio Quality & Equalizer */}
+          <button
+            className={`aux-btn ${dspActive ? 'active-timer-btn' : ''}`}
+            onClick={() => setIsAudioStudioOpen(true)}
+            title={`Studio Audio (${qualityDisplay.shortLabel}) & Equalizer`}
+          >
+            <SlidersHorizontal size={17} />
+          </button>
+
           {/* Speed Selector */}
           <div className="aux-menu-wrap">
             <button

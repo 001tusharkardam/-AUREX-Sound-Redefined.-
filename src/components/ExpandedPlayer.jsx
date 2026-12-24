@@ -21,9 +21,11 @@ import {
   Plus,
   RefreshCw,
   X,
-  Info
+  Info,
+  SlidersHorizontal
 } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
+import { getTrackQualityDisplay } from '../services/musicApi';
 import { fetchSynchronizedLyrics } from '../services/lyricsService';
 
 const FALLBACK_ART = 'https://c.saavncdn.com/423/Arijit-Singh-All-Time-Best-Hindi-Hit-Love-Songs-Collection-Hindi-2026-20261008160834-500x500.jpg';
@@ -45,6 +47,8 @@ export default function ExpandedPlayer() {
     isExpandedPlayerOpen,
     expandedTab,
     playerMediaMode,
+    audioQuality,
+    audioFx,
     relatedData,
     isAutoplay,
 
@@ -66,6 +70,7 @@ export default function ExpandedPlayer() {
     setRepeatMode,
     setPlayerMediaMode,
     setIsExpandedPlayerOpen,
+    setIsAudioStudioOpen,
     setExpandedTab,
     handleSearch
   } = usePlayer();
@@ -184,6 +189,8 @@ export default function ExpandedPlayer() {
   const searchQuery = encodeURIComponent(`${currentTrack.title} ${currentTrack.artist} official video`);
   const ytVideoEmbedUrl = `https://www.youtube.com/embed?listType=search&list=${searchQuery}&autoplay=1`;
   const ytSearchUrl = `https://www.youtube.com/results?search_query=${searchQuery}`;
+  const qualityDisplay = getTrackQualityDisplay(currentTrack, audioQuality);
+  const dspActive = Boolean(audioFx?.eqEnabled || audioFx?.loudnessNorm);
 
   const handleModeChange = (mode) => {
     setPlayerMediaMode(mode);
@@ -304,10 +311,15 @@ export default function ExpandedPlayer() {
           )}
 
           <div className="track-expanded-meta">
-            <div className="quality-pill-banner">
+            <button
+              type="button"
+              className="quality-pill-banner"
+              onClick={() => setIsAudioStudioOpen(true)}
+              title="Open Audio Quality & Equalizer"
+            >
               <Sparkles size={12} />
-              <span>{currentTrack.quality || '320kbps Ultra HD'} • Original Audio</span>
-            </div>
+              <span>{qualityDisplay.bannerLabel}</span>
+            </button>
             <h1 className="expanded-title">{currentTrack.title}</h1>
             <h3 className="expanded-artist">{currentTrack.artist}</h3>
             <span className="expanded-album">{currentTrack.album} • {currentTrack.releaseYear}</span>
@@ -320,6 +332,14 @@ export default function ExpandedPlayer() {
               >
                 <Radio size={15} />
                 <span>Start Related Radio</span>
+              </button>
+              <button
+                className={`yt-radio-btn ${dspActive ? 'audio-studio-active-btn' : ''}`}
+                onClick={() => setIsAudioStudioOpen(true)}
+                title="Streaming Bitrate, Equalizer & Loudness"
+              >
+                <SlidersHorizontal size={15} />
+                <span>{qualityDisplay.shortLabel}{dspActive ? ' • EQ' : ''}</span>
               </button>
             </div>
           </div>

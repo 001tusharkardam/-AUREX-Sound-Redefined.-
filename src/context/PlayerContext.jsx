@@ -6,7 +6,8 @@ import {
   getInstantRelatedTracks,
   deduplicateTracks,
   extractDedupKeys,
-  getCanonicalTitle
+  getCanonicalTitle,
+  resolveStreamUrlByQuality
 } from '../services/musicApi';
 import {
   computePersistedQueueWindow,
@@ -14,6 +15,12 @@ import {
   resolvePrevTrackCandidate,
   isTrackAlreadyInQueue
 } from '../services/queueEngine';
+import {
+  DEFAULT_AUDIO_FX,
+  EQ_BAND_FREQUENCIES,
+  isDspModified,
+  normalizeAudioFxConfig
+} from '../services/audioEffects';
 import { AurexAudio, isNativeAndroidAudio } from '../services/nativeAudio';
 
 const PlayerContext = createContext();
@@ -23,8 +30,17 @@ const STORAGE_KEYS = {
   LIKED: 'fm_v2_liked',
   PLAYLISTS: 'fm_v2_playlists',
   VOLUME: 'fm_v2_volume',
+  QUALITY: 'fm_v2_quality',
+  AUDIO_FX: 'fm_v2_audio_fx',
   LAST_SESSION: 'fm_v2_last_session'
 };
+
+function applyQualityToTrack(track, quality) {
+  if (!track || !track.audioUrl) return track;
+  const resolvedUrl = resolveStreamUrlByQuality(track.audioUrl, quality, track.maxBitrate || '320kbps');
+  if (resolvedUrl === track.audioUrl) return track;
+  return { ...track, audioUrl: resolvedUrl };
+}
 
 const MAX_BAD_URLS = 50;
 const MAX_WARMED_URLS = 80;
@@ -62,7 +78,11 @@ function addToBoundedSet(setRef, value, limit) {
 export function PlayerProvider({ children }) {
   const isNative = useMemo(() => isNativeAndroidAudio(), []);
   // Maintain a single shared HTML5 Audio instance on Web/PWA (idle on Native Android where ExoPlayer runs)
-  const audioRef = useRef(typeof Audio !== 'undefined' ? new Audio() : null);
+  const audioRef = useRef(typeof Audio !== 'undefined' ? (() => {
+    const el = new Audio();
+    el.crossOrigin = 'anonymous';
+    return el;
+  })() : null);
 
   const initialSession = useMemo(() => {
     const saved = readJsonStorage(STORAGE_KEYS.LAST_SESSION, null);
@@ -92,9 +112,21 @@ export function PlayerProvider({ children }) {
   });
   const [isMuted, setIsMuted] = useState(false);
 
-  // Playback Speed, Audio Quality, Sleep Timer
+  // Playback Speed, Audio Quality, Studio EQ/DSP, Sleep Timer
   const [playbackRate, setPlaybackRateState] = useState(1.0);
-  const [audioQuality, setAudioQuality] = useState('320kbps');
+  const [audioQuality, setAudioQualityState] = useState(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.QUALITY);
+      if (saved === '320kbps' || saved === '160kbps' || saved === '96kbps') return saved;
+    } catch {
+      // ignore storage error
+    }
+    return '320kbps';
+  });
+  const [audioFx, setAudioFxState] = useState(() =>
+    normalizeAudioFxConfig(readJsonStorage(STORAGE_KEYS.AUDIO_FX, DEFAULT_AUDIO_FX))
+  );
+  const [isAudioStudioOpen, setIsAudioStudioOpen] = useState(false);
   const [sleepTimer, setSleepTimer] = useState(null);
   const sleepTimerIntervalRef = useRef(null);
   const lastSleepMinsRef = useRef(null);
@@ -195,6 +227,8 @@ export function PlayerProvider({ children }) {
   const playbackRateRef = useRef(playbackRate);
   const volumeRef = useRef(volume);
   const isMutedRef = useRef(isMuted);
+  const audioQualityRef = useRef(audioQuality);
+  const audioFxRef = useRef(audioFx);
   const currentTimeRef = useRef(currentTime);
   const durationRef = useRef(duration);
   const isPlaylistQueueRef = useRef(isPlaylistQueue);
@@ -212,6 +246,8 @@ export function PlayerProvider({ children }) {
   useEffect(() => { playbackRateRef.current = playbackRate; }, [playbackRate]);
   useEffect(() => { volumeRef.current = volume; }, [volume]);
   useEffect(() => { isMutedRef.current = isMuted; }, [isMuted]);
+  useEffect(() => { audioQualityRef.current = audioQuality; }, [audioQuality]);
+  useEffect(() => { audioFxRef.current = audioFx; }, [audioFx]);
   useEffect(() => { currentTimeRef.current = currentTime; }, [currentTime]);
   useEffect(() => { durationRef.current = duration; }, [duration]);
   useEffect(() => { isPlaylistQueueRef.current = isPlaylistQueue; }, [isPlaylistQueue]);
@@ -239,6 +275,8 @@ export function PlayerProvider({ children }) {
   const switchGuardTimerRef = useRef(null);
   const audioPrefetchTimerRef = useRef(null);
   const audioPrefetchAbortRef = useRef(null);
+  const webAudioGraphRef = useRef(null);
+  const webFallbackUriRef = useRef(null);
   const consecutiveErrorCountRef = useRef(0);
   const lastPositionSyncAtRef = useRef(0);
   const pendingResumeTimeRef = useRef(
@@ -247,6 +285,114 @@ export function PlayerProvider({ children }) {
       : null
   );
   const lastSessionSaveAtRef = useRef(0);
+
+  const applyWebAudioDsp = useCallback((fxInput, allowCreate = false) => {
+    if (isNative) return;
+    const fx = normalizeAudioFxConfig(fxInput || audioFxRef.current);
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    let graph = webAudioGraphRef.current;
+    if (!graph) {
+      if (!allowCreate && !isDspModified(fx)) return;
+      const AudioCtx = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
+      if (!AudioCtx) return;
+      try {
+        audio.crossOrigin = 'anonymous';
+        const ctx = new AudioCtx();
+        const source = ctx.createMediaElementSource(audio);
+        const filters = EQ_BAND_FREQUENCIES.map((band) => {
+          const bq = ctx.createBiquadFilter();
+          bq.type = band.type;
+          bq.frequency.value = band.freq;
+          if (band.type === 'peaking') bq.Q.value = 1.25;
+          bq.gain.value = 0;
+          return bq;
+        });
+
+        const bassFilter = ctx.createBiquadFilter();
+        bassFilter.type = 'lowshelf';
+        bassFilter.frequency.value = 75;
+        bassFilter.gain.value = 0;
+
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = 0;
+        compressor.knee.value = 18;
+        compressor.ratio.value = 1;
+        compressor.attack.value = 0.004;
+        compressor.release.value = 0.22;
+
+        const makeupGain = ctx.createGain();
+        makeupGain.gain.value = 1.0;
+
+        let head = source;
+        filters.forEach((node) => {
+          head.connect(node);
+          head = node;
+        });
+        head.connect(bassFilter);
+        bassFilter.connect(compressor);
+        compressor.connect(makeupGain);
+        makeupGain.connect(ctx.destination);
+
+        graph = { ctx, filters, bassFilter, compressor, makeupGain };
+        webAudioGraphRef.current = graph;
+      } catch (err) {
+        console.warn('Web Audio DSP unavailable:', err?.message || err);
+        return;
+      }
+    }
+
+    if (graph.ctx.state === 'suspended') {
+      graph.ctx.resume().catch(() => {});
+    }
+
+    graph.filters.forEach((node, idx) => {
+      node.gain.value = fx.eqEnabled ? (fx.bands[idx] || 0) : 0;
+    });
+    graph.bassFilter.gain.value = fx.eqEnabled ? ((fx.bassBoost || 0) / 100) * 7.5 : 0;
+
+    if (fx.loudnessNorm) {
+      graph.compressor.threshold.value = -16;
+      graph.compressor.knee.value = 14;
+      graph.compressor.ratio.value = 3.2;
+      graph.makeupGain.gain.value = 1.25;
+    } else {
+      graph.compressor.threshold.value = 0;
+      graph.compressor.ratio.value = 1;
+      graph.makeupGain.gain.value = 1.0;
+    }
+  }, [isNative]);
+
+  const syncNativeAudioFx = useCallback((fxInput) => {
+    if (!isNative) return;
+    const fx = normalizeAudioFxConfig(fxInput || audioFxRef.current);
+    AurexAudio.setAudioEffects({
+      eqEnabled: fx.eqEnabled,
+      bands: fx.bands,
+      bassBoost: fx.bassBoost,
+      loudnessNorm: fx.loudnessNorm
+    }).catch(() => {});
+  }, [isNative]);
+
+  const updateAudioFx = useCallback((updater) => {
+    setAudioFxState(prev => {
+      const nextRaw = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
+      const next = normalizeAudioFxConfig(nextRaw);
+      audioFxRef.current = next;
+      try {
+        localStorage.setItem(STORAGE_KEYS.AUDIO_FX, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      if (isNative) {
+        syncNativeAudioFx(next);
+      } else {
+        applyWebAudioDsp(next, isDspModified(next));
+      }
+      return next;
+    });
+  }, [applyWebAudioDsp, isNative, syncNativeAudioFx]);
 
   const clearSwitchGuard = useCallback(() => {
     isSwitchingTrackRef.current = false;
@@ -504,15 +650,25 @@ export function PlayerProvider({ children }) {
             }
           });
 
+          const fxPayload = normalizeAudioFxConfig(audioFxRef.current);
+          AurexAudio.setAudioEffects({
+            eqEnabled: fxPayload.eqEnabled,
+            bands: fxPayload.bands,
+            bassBoost: fxPayload.bassBoost,
+            loudnessNorm: fxPayload.loudnessNorm
+          }).catch(() => {});
+
           const liveState = await AurexAudio.getState();
           if (!mounted) return;
           if (liveState?.hasMedia) {
             // Activity recreated while MediaSessionService was active — reattach seamlessly without resetting queue!
             applyNativeState({ ...liveState, isFullSync: true });
           } else if (initialSession?.track) {
-            const restoredQueue = Array.isArray(initialSession.queue) && initialSession.queue.length > 0
+            const qTier = audioQualityRef.current;
+            const restoredQueue = (Array.isArray(initialSession.queue) && initialSession.queue.length > 0
               ? initialSession.queue
-              : [initialSession.track];
+              : [initialSession.track]
+            ).map(item => applyQualityToTrack(item, qTier));
             const restoredIdx = Math.max(0, Math.min(Number(initialSession.currentIndex) || 0, restoredQueue.length - 1));
             await AurexAudio.setQueueAndPlay({
               tracks: restoredQueue,
@@ -540,12 +696,14 @@ export function PlayerProvider({ children }) {
 
     const audio = audioRef.current;
     if (!audio) return;
+    audio.crossOrigin = 'anonymous';
     audio.preload = 'auto';
     if (initialSession?.track) {
-      syncMediaSessionMetadata(initialSession.track, 'paused');
+      const resolvedInitialTrack = applyQualityToTrack(initialSession.track, audioQualityRef.current);
+      syncMediaSessionMetadata(resolvedInitialTrack, 'paused');
       syncMediaSessionPosition(Number(initialSession.currentTime) || 0, durationRef.current, 1);
-      if (initialSession.track.audioUrl && (!audio.src || audio.src === '' || audio.src === 'about:blank')) {
-        audio.src = initialSession.track.audioUrl;
+      if (resolvedInitialTrack.audioUrl && (!audio.src || audio.src === '' || audio.src === 'about:blank')) {
+        audio.src = resolvedInitialTrack.audioUrl;
         audio.preload = 'metadata';
         audio.load();
       }
@@ -659,15 +817,29 @@ export function PlayerProvider({ children }) {
       savedIsPlaylist = false;
     }
 
-    setCurrentTrack(track);
-    currentTrackRef.current = track;
+    const activeQuality = audioQualityRef.current;
+    const preparedTrack = applyQualityToTrack(track, activeQuality);
+    setCurrentTrack(preparedTrack);
+    currentTrackRef.current = preparedTrack;
 
-    // Resolve valid audio stream
-    let src = track.audioUrl;
+    // Resolve valid audio stream at active bitrate
+    let src = preparedTrack.audioUrl;
     if (!src || badUrlsRef.current.has(src)) {
-      const fallbackRelated = getInstantRelatedTracks(track);
-      src = fallbackRelated[0]?.audioUrl || LOCAL_CATALOG[0].audioUrl;
+      const fallbackRelated = getInstantRelatedTracks(preparedTrack);
+      const fallbackUrl = fallbackRelated[0]?.audioUrl || LOCAL_CATALOG[0].audioUrl;
+      src = resolveStreamUrlByQuality(fallbackUrl, activeQuality, fallbackRelated[0]?.maxBitrate || '320kbps');
     }
+
+    const preparedQueue = savedQueue.map((item, qIdx) => {
+      const base = applyQualityToTrack(item, activeQuality);
+      if (qIdx === savedIndex || item.id === preparedTrack.id) {
+        return { ...base, audioUrl: src };
+      }
+      return base;
+    });
+    savedQueue = preparedQueue;
+    setQueue(preparedQueue);
+    queueRef.current = preparedQueue;
 
     if (isNative) {
       setIsBuffering(true);
@@ -677,7 +849,7 @@ export function PlayerProvider({ children }) {
         AurexAudio.jumpToIndex({ index: savedIndex }).catch(() => {});
       } else {
         AurexAudio.setQueueAndPlay({
-          tracks: savedQueue.map(item => item === track ? { ...item, audioUrl: src } : item),
+          tracks: preparedQueue,
           startIndex: savedIndex,
           startPositionSec: 0,
           autoPlay: true,
@@ -688,9 +860,12 @@ export function PlayerProvider({ children }) {
         }).catch(() => {});
       }
     } else {
+      webFallbackUriRef.current = null;
+      audio.crossOrigin = 'anonymous';
       audio.preload = 'auto';
       audio.src = src;
       audio.playbackRate = playbackRateRef.current;
+      applyWebAudioDsp(audioFxRef.current, false);
       setIsBuffering(true);
       setIsPlaying(true);
       isPlayingRef.current = true;
@@ -767,7 +942,7 @@ export function PlayerProvider({ children }) {
     } else {
       scheduleDeferredSave();
     }
-  }, [clearSwitchGuard, isNative, persistLastSession, recordPlayedTrack, scheduleAdjacentAudioPrefetch, syncMediaSessionMetadata, syncMediaSessionPosition]);
+  }, [applyWebAudioDsp, clearSwitchGuard, isNative, persistLastSession, recordPlayedTrack, scheduleAdjacentAudioPrefetch, syncMediaSessionMetadata, syncMediaSessionPosition]);
 
   // Background Related Info & Radio Tail Upgrader (NEVER mutates active Playlist queues!)
   useEffect(() => {
@@ -820,15 +995,20 @@ export function PlayerProvider({ children }) {
 
         let nextQueue = prevQueue;
         let nativeAction = null;
+        const activeQuality = audioQualityRef.current;
         if (needsInitialRadioTail) {
-          const cleanFresh = deduplicateTracks(freshRelated, qExclude).slice(0, 14);
+          const cleanFresh = deduplicateTracks(freshRelated, qExclude)
+            .slice(0, 14)
+            .map(item => applyQualityToTrack(item, activeQuality));
           if (cleanFresh.length > 0) {
             nextQueue = [...head, ...userQueuedAhead, ...cleanFresh];
             nativeAction = { type: 'replaceUpcoming', tracks: [...userQueuedAhead, ...cleanFresh] };
           }
         } else if (isAutoplayRef.current && ahead.length <= 3) {
           ahead.forEach(t => extractDedupKeys(t).forEach(k => qExclude.add(k)));
-          const extra = deduplicateTracks(freshRelated, qExclude).slice(0, 10);
+          const extra = deduplicateTracks(freshRelated, qExclude)
+            .slice(0, 10)
+            .map(item => applyQualityToTrack(item, activeQuality));
           if (extra.length > 0) {
             nextQueue = [...prevQueue, ...extra];
             nativeAction = { type: 'appendQueue', tracks: extra };
@@ -879,11 +1059,12 @@ export function PlayerProvider({ children }) {
       head.forEach(t => extractDedupKeys(t).forEach(k => exclude.add(k)));
       userQueued.forEach(t => extractDedupKeys(t).forEach(k => exclude.add(k)));
 
+      const activeQuality = audioQualityRef.current;
       const fresh = deduplicateTracks(
         [...(res.youMightLike || []), ...(res.moreFromArtist || [])],
         exclude,
         { filterDerivatives: true, seedTrack: track }
-      ).slice(0, 12);
+      ).slice(0, 12).map(item => applyQualityToTrack(item, activeQuality));
 
       const nextQ = [...head, ...userQueued, ...fresh];
       queueRef.current = nextQ;
@@ -1000,7 +1181,8 @@ export function PlayerProvider({ children }) {
       }
 
       if (additions.length > 0) {
-        const tailSlice = additions.slice(0, 8);
+        const activeQuality = audioQualityRef.current;
+        const tailSlice = additions.slice(0, 8).map(item => applyQualityToTrack(item, activeQuality));
         const updatedQueue = [...curQueue, ...tailSlice];
         const nextIndex = curQueue.length;
         setQueue(updatedQueue);
@@ -1091,10 +1273,12 @@ export function PlayerProvider({ children }) {
     if (!audio) return;
     syncMediaSessionMetadata(track, 'playing');
 
+    audio.crossOrigin = 'anonymous';
     if (!audio.src || audio.src === '' || audio.src === 'about:blank') {
-      audio.src = track.audioUrl || LOCAL_CATALOG[0].audioUrl;
+      audio.src = resolveStreamUrlByQuality(track.audioUrl || LOCAL_CATALOG[0].audioUrl, audioQualityRef.current, track.maxBitrate || '320kbps');
     }
     audio.playbackRate = playbackRateRef.current;
+    applyWebAudioDsp(audioFxRef.current, false);
 
     const p = audio.play();
     if (p !== undefined) {
@@ -1116,7 +1300,7 @@ export function PlayerProvider({ children }) {
         isPlayingRef.current = false;
       });
     }
-  }, [clearSwitchGuard, isNative, syncMediaSessionMetadata]);
+  }, [applyWebAudioDsp, clearSwitchGuard, isNative, syncMediaSessionMetadata]);
 
   const pausePlayback = useCallback(() => {
     clearSwitchGuard();
@@ -1358,6 +1542,7 @@ export function PlayerProvider({ children }) {
 
     const onPlay = () => {
       clearSwitchGuard();
+      applyWebAudioDsp(audioFxRef.current, false);
       setIsPlaying(true);
       isPlayingRef.current = true;
       setIsBuffering(false);
@@ -1497,6 +1682,16 @@ export function PlayerProvider({ children }) {
       setIsBuffering(false);
 
       const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (!isOffline && failedSrc && failedSrc.includes('_320.mp4') && webFallbackUriRef.current !== failedSrc) {
+        webFallbackUriRef.current = failedSrc;
+        const fallbackSrc = failedSrc.replace('_320.mp4', '_160.mp4');
+        audio.crossOrigin = 'anonymous';
+        audio.src = fallbackSrc;
+        audio.playbackRate = playbackRateRef.current;
+        audio.play().catch(() => {});
+        return;
+      }
+
       if (!isOffline && failedSrc) {
         addToBoundedSet(badUrlsRef, failedSrc, MAX_BAD_URLS);
       }
@@ -1604,7 +1799,7 @@ export function PlayerProvider({ children }) {
         });
       }
     };
-  }, [clearSwitchGuard, handleNextTrack, handlePrevTrack, isNative, pausePlayback, persistLastSession, playTrack, requestSwAudioPrecache, resumePlayback, seekBackward10, seekForward10, seekTo, showToast, stopPlayback, syncMediaSessionPosition]);
+  }, [applyWebAudioDsp, clearSwitchGuard, handleNextTrack, handlePrevTrack, isNative, pausePlayback, persistLastSession, playTrack, requestSwAudioPrecache, resumePlayback, seekBackward10, seekForward10, seekTo, showToast, stopPlayback, syncMediaSessionPosition]);
 
   // Network Online/Offline recovery + cleanup on unmount
   useEffect(() => {
@@ -1714,12 +1909,16 @@ export function PlayerProvider({ children }) {
       if (!isNative && audioInstance) {
         audioInstance.pause();
       }
+      if (webAudioGraphRef.current?.ctx && webAudioGraphRef.current.ctx.state !== 'closed') {
+        webAudioGraphRef.current.ctx.close().catch(() => {});
+        webAudioGraphRef.current = null;
+      }
     };
   }, [isNative, persistLastSession, syncMediaSessionMetadata, syncMediaSessionPosition]);
 
   const addToQueue = useCallback((track) => {
     if (!track) return;
-    const flagged = { ...track, _userQueued: true };
+    const flagged = { ...applyQualityToTrack(track, audioQualityRef.current), _userQueued: true };
     setQueue(prev => {
       const curIdx = currentIndexRef.current;
       const ahead = prev.slice(curIdx + 1);
@@ -1739,7 +1938,7 @@ export function PlayerProvider({ children }) {
 
   const playNextInQueue = useCallback((track) => {
     if (!track) return;
-    const flagged = { ...track, _userQueued: true };
+    const flagged = { ...applyQualityToTrack(track, audioQualityRef.current), _userQueued: true };
     setQueue(prev => {
       const curIdx = currentIndexRef.current;
       const insertPos = curIdx + 1;
@@ -1926,6 +2125,71 @@ export function PlayerProvider({ children }) {
     showToast(val ? 'Shuffle enabled (Zero-repeat smart shuffle)' : 'Shuffle turned off');
   }, [isNative, persistLastSession, showToast]);
 
+  const setAudioQuality = useCallback((nextQuality) => {
+    const valid = ['320kbps', '160kbps', '96kbps'].includes(nextQuality) ? nextQuality : '320kbps';
+    setAudioQualityState(valid);
+    audioQualityRef.current = valid;
+    try {
+      localStorage.setItem(STORAGE_KEYS.QUALITY, valid);
+    } catch {
+      // ignore storage errors
+    }
+
+    const activeTrack = currentTrackRef.current;
+    const curQueue = queueRef.current || [];
+    const curIdx = currentIndexRef.current;
+    const wasPlaying = isPlayingRef.current;
+    const posSec = (!isNative && audioRef.current && !isNaN(audioRef.current.currentTime))
+      ? audioRef.current.currentTime
+      : currentTimeRef.current;
+
+    const updatedQueue = curQueue.map(item => applyQualityToTrack(item, valid));
+    const updatedTrack = activeTrack ? applyQualityToTrack(activeTrack, valid) : null;
+
+    if (updatedQueue.length > 0) {
+      setQueue(updatedQueue);
+      queueRef.current = updatedQueue;
+    }
+    if (updatedTrack) {
+      setCurrentTrack(updatedTrack);
+      currentTrackRef.current = updatedTrack;
+      persistLastSession({ track: updatedTrack, queue: updatedQueue, currentTime: posSec });
+    }
+
+    if (updatedTrack && activeTrack && updatedTrack.audioUrl !== activeTrack.audioUrl) {
+      if (isNative) {
+        AurexAudio.setQueueAndPlay({
+          tracks: updatedQueue.length > 0 ? updatedQueue : [updatedTrack],
+          startIndex: updatedQueue.length > 0 ? curIdx : 0,
+          startPositionSec: Math.max(0, posSec || 0),
+          autoPlay: wasPlaying,
+          shuffle: isShuffleRef.current,
+          repeatMode: repeatModeRef.current,
+          playbackRate: playbackRateRef.current,
+          volume: isMutedRef.current ? 0 : volumeRef.current
+        }).catch(() => {});
+      } else if (audioRef.current) {
+        const audio = audioRef.current;
+        pendingResumeTimeRef.current = Math.max(0, posSec || 0);
+        audio.crossOrigin = 'anonymous';
+        audio.src = updatedTrack.audioUrl;
+        audio.playbackRate = playbackRateRef.current;
+        if (wasPlaying) {
+          audio.play().catch(() => {});
+        } else {
+          audio.load();
+        }
+      }
+    }
+
+    const label = valid === '320kbps'
+      ? '320kbps AAC Ultra HD'
+      : valid === '160kbps'
+        ? '160kbps AAC High'
+        : '96kbps AAC Data Saver';
+    showToast(`Streaming quality: ${label}`);
+  }, [isNative, persistLastSession, showToast]);
+
   const setRepeatMode = useCallback((mode) => {
     setRepeatModeState(mode);
     repeatModeRef.current = mode;
@@ -1948,6 +2212,8 @@ export function PlayerProvider({ children }) {
     isMuted,
     playbackRate,
     audioQuality,
+    audioFx,
+    isAudioStudioOpen,
     sleepTimer,
     playerMediaMode,
     isFullSongEngine,
@@ -1987,6 +2253,8 @@ export function PlayerProvider({ children }) {
     toggleLike,
     setPlaybackRate,
     setAudioQuality,
+    updateAudioFx,
+    setIsAudioStudioOpen,
     setTimerMinutes,
     setIsAutoplay,
     addToQueue,
@@ -2009,6 +2277,7 @@ export function PlayerProvider({ children }) {
     activeFilter,
     addToQueue,
     addTrackToPlaylist,
+    audioFx,
     audioQuality,
     clearHistory,
     createPlaylist,
@@ -2022,6 +2291,7 @@ export function PlayerProvider({ children }) {
     handlePrevTrack,
     handleSearch,
     history,
+    isAudioStudioOpen,
     isAutoplay,
     isBuffering,
     isExpandedPlayerOpen,
@@ -2052,6 +2322,7 @@ export function PlayerProvider({ children }) {
     seekForward10,
     seekTo,
     setAudioQuality,
+    setIsAudioStudioOpen,
     setIsAutoplay,
     setIsShuffle,
     setPlaybackRate,
@@ -2065,6 +2336,7 @@ export function PlayerProvider({ children }) {
     toggleLike,
     toggleMute,
     togglePlay,
+    updateAudioFx,
     userPlaylists,
     volume
   ]);

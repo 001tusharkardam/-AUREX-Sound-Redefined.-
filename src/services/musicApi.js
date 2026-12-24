@@ -37,9 +37,10 @@ export function decodeHtml(html) {
     .replace(/&gt;/g, '>');
 }
 
-// Decrypt JioSaavn DES-ECB 320kbps Studio Master Media Stream
-export function decryptSaavnUrl(encUrl) {
+// Decrypt JioSaavn DES-ECB Studio Media Stream at requested or max available tier
+export function decryptSaavnUrl(encUrl, targetBitrate = '320') {
   if (!encUrl) return null;
+  const safeTier = ['96', '160', '320'].includes(String(targetBitrate)) ? String(targetBitrate) : '320';
   try {
     const key = CryptoJS.enc.Utf8.parse('38346591');
     const decrypted = CryptoJS.DES.decrypt(
@@ -49,11 +50,50 @@ export function decryptSaavnUrl(encUrl) {
     );
     const raw = decrypted.toString(CryptoJS.enc.Utf8);
     if (!raw) return null;
-    // Upgrade to Studio Master 320kbps stream & HTTPS
-    return raw.replace(/_[0-9]+\.mp4/, '_320.mp4').replace('http://', 'https://');
+    // Upgrade/pin stream to target AAC tier & HTTPS
+    return raw.replace(/_[0-9]+\.mp4/, `_${safeTier}.mp4`).replace('http://', 'https://');
   } catch {
     return null;
   }
+}
+
+// Resolve a track's stream URL cleanly for the active user bitrate setting ('320kbps' | '160kbps' | '96kbps')
+export function resolveStreamUrlByQuality(audioUrl, quality = '320kbps', maxBitrate = '320kbps') {
+  if (!audioUrl || typeof audioUrl !== 'string') return audioUrl;
+  const desiredNum = String(quality || '320kbps').replace(/[^0-9]/g, '');
+  const maxNum = String(maxBitrate || '320kbps').replace(/[^0-9]/g, '');
+  let targetNum = ['96', '160', '320'].includes(desiredNum) ? desiredNum : '320';
+  if (maxNum === '160' && targetNum === '320') targetNum = '160';
+  if (maxNum === '96') targetNum = '96';
+
+  if (/aac\.saavncdn\.com/i.test(audioUrl) && /_(?:96|160|320)\.mp4/i.test(audioUrl)) {
+    return audioUrl.replace(/_(?:96|160|320)\.mp4/i, `_${targetNum}.mp4`);
+  }
+  return audioUrl;
+}
+
+// Human-readable accurate stream quality badge for PlayerBar and ExpandedPlayer
+export function getTrackQualityDisplay(track, audioQuality = '320kbps') {
+  if (!track) {
+    return { shortLabel: '320kbps HD', bannerLabel: '320kbps AAC Ultra HD • Original Audio' };
+  }
+  if (track.isFullLength === false || String(track.id || '').startsWith('itunes-')) {
+    return {
+      shortLabel: '256kbps Preview',
+      bannerLabel: '256kbps AAC • 30s Apple Preview'
+    };
+  }
+  const url = resolveStreamUrlByQuality(track.audioUrl || '', audioQuality, track.maxBitrate || '320kbps');
+  const match = /_(96|160|320)\.mp4/i.exec(url || '');
+  const activeTier = match ? `${match[1]}kbps` : audioQuality;
+
+  if (activeTier === '96kbps') {
+    return { shortLabel: '96kbps Saver', bannerLabel: '96kbps AAC • Data Saver' };
+  }
+  if (activeTier === '160kbps') {
+    return { shortLabel: '160kbps High', bannerLabel: '160kbps AAC • High Quality' };
+  }
+  return { shortLabel: '320kbps HD', bannerLabel: '320kbps AAC Ultra HD • Original Audio' };
 }
 
 // Canonical song title normalizer to prevent duplicate remixes / re-uploads / movie-tag variants from repeating
@@ -230,7 +270,8 @@ function parseSaavnTrack(item, idx = 0, idPrefix = 'saavn') {
   if (!item) return null;
   const mi = item.more_info || item;
   const encUrl = mi.encrypted_media_url || item.encrypted_media_url;
-  const rawAudio = decryptSaavnUrl(encUrl);
+  const supports320 = mi['320kbps'] !== 'false' && mi['320kbps'] !== false && mi['320kbps'] !== '0';
+  const rawAudio = decryptSaavnUrl(encUrl, supports320 ? '320' : '160');
   if (!rawAudio) return null;
 
   const songTitle = decodeHtml(item.title || item.song || 'Track');
@@ -299,7 +340,8 @@ function parseSaavnTrack(item, idx = 0, idPrefix = 'saavn') {
     plays: formatPlayCount(item.play_count),
     explicit: item.explicit_content === '1',
     isFullLength: true,
-    quality: '320kbps Ultra HD',
+    maxBitrate: supports320 ? '320kbps' : '160kbps',
+    quality: supports320 ? '320kbps Ultra HD' : '160kbps High',
     lyrics: null
   };
 }
@@ -438,7 +480,7 @@ export async function searchMusic(query, options = {}) {
           explicit: item.trackExplicitness === 'explicit',
           appleMusicUrl: item.trackViewUrl,
           isFullLength: !item.previewUrl,
-          quality: 'Master Audio',
+          quality: item.previewUrl ? '256kbps AAC (30s Preview)' : 'Master Audio',
           lyrics: null
         };
       });

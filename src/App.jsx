@@ -8,6 +8,7 @@ import SongList from './components/SongList';
 import GridSection from './components/GridSection';
 import PlayerBar from './components/PlayerBar';
 import ExpandedPlayer from './components/ExpandedPlayer';
+import AudioStudioModal from './components/AudioStudioModal';
 import HomeFeed from './components/HomeFeed';
 import { LOCAL_CATALOG, CURATED_PLAYLISTS, NEW_ALBUM_RELEASES } from './services/localCatalog';
 import { Heart, History, Library, Compass, Disc, Play, Trash2, CheckCircle2 } from 'lucide-react';
@@ -261,6 +262,7 @@ function MainContent() {
 
       <PlayerBar />
       <ExpandedPlayer />
+      <AudioStudioModal />
     </div>
   );
 }

@@ -24,6 +24,7 @@ import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.session.MediaController;
+import androidx.media3.session.SessionCommand;
 import androidx.media3.session.SessionToken;
 
 import com.getcapacitor.JSArray;
@@ -563,6 +564,40 @@ public class AurexAudioPlugin extends Plugin {
         withController(controller -> {
             controller.setVolume(Math.max(0.0f, Math.min(1.0f, volume)));
             call.resolve(buildSnapshot(controller));
+        });
+    }
+
+    @PluginMethod
+    public void setAudioEffects(PluginCall call) {
+        boolean eqEnabled = Boolean.TRUE.equals(call.getBoolean("eqEnabled", false));
+        int bassBoost = Math.max(0, Math.min(100, call.getInt("bassBoost", 0)));
+        boolean loudnessNorm = Boolean.TRUE.equals(call.getBoolean("loudnessNorm", false));
+
+        float[] bands = new float[]{0f, 0f, 0f, 0f, 0f};
+        JSArray bandsArray = call.getArray("bands");
+        if (bandsArray != null) {
+            for (int i = 0; i < Math.min(5, bandsArray.length()); i++) {
+                try {
+                    double v = bandsArray.getDouble(i);
+                    bands[i] = (float) Math.max(-12.0, Math.min(12.0, v));
+                } catch (JSONException e) {
+                    bands[i] = 0f;
+                }
+            }
+        }
+
+        Bundle fxArgs = new Bundle();
+        fxArgs.putBoolean("eqEnabled", eqEnabled);
+        fxArgs.putInt("bassBoost", bassBoost);
+        fxArgs.putBoolean("loudnessNorm", loudnessNorm);
+        fxArgs.putFloatArray("bands", bands);
+
+        withController(controller -> {
+            controller.sendCustomCommand(
+                    new SessionCommand(AurexPlaybackService.CMD_SET_AUDIO_FX, Bundle.EMPTY),
+                    fxArgs
+            );
+            call.resolve();
         });
     }
 
