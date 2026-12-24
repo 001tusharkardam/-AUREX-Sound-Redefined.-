@@ -14,6 +14,7 @@ import {
   resolvePrevTrackCandidate,
   isTrackAlreadyInQueue
 } from '../services/queueEngine';
+import { AurexAudio, isNativeAndroidAudio } from '../services/nativeAudio';
 
 const PlayerContext = createContext();
 
@@ -59,7 +60,8 @@ function addToBoundedSet(setRef, value, limit) {
 }
 
 export function PlayerProvider({ children }) {
-  // Maintain a single shared HTML5 Audio instance across the entire app lifecycle
+  const isNative = useMemo(() => isNativeAndroidAudio(), []);
+  // Maintain a single shared HTML5 Audio instance on Web/PWA (idle on Native Android where ExoPlayer runs)
   const audioRef = useRef(typeof Audio !== 'undefined' ? new Audio() : null);
 
   const initialSession = useMemo(() => {
@@ -387,30 +389,6 @@ export function PlayerProvider({ children }) {
     });
   }, [queue, currentIndex]);
 
-  // Preload restored last-played track metadata + OS MediaSession on initial mount without autoplaying
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    audio.preload = 'auto';
-    if (initialSession?.track) {
-      syncMediaSessionMetadata(initialSession.track, 'paused');
-      syncMediaSessionPosition(Number(initialSession.currentTime) || 0, durationRef.current, 1);
-      if (initialSession.track.audioUrl && (!audio.src || audio.src === '' || audio.src === 'about:blank')) {
-        audio.src = initialSession.track.audioUrl;
-        audio.preload = 'metadata';
-        audio.load();
-      }
-    }
-  }, [initialSession, syncMediaSessionMetadata, syncMediaSessionPosition]);
-
-  const showToast = useCallback((msg) => {
-    setToastMessage(msg);
-    if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
-    toastTimeoutRef.current = setTimeout(() => {
-      setToastMessage(null);
-    }, 2800);
-  }, []);
-
   const recordPlayedTrack = useCallback((track) => {
     if (!track) return;
     if (playedOrderRef.current.length >= 65) {
@@ -424,6 +402,164 @@ export function PlayerProvider({ children }) {
     extractDedupKeys(track).forEach(k => playedKeysRef.current.add(k));
   }, []);
 
+  // Preload restored last-played track metadata + OS MediaSession on initial mount without autoplaying
+  useEffect(() => {
+    if (isNative) {
+      let mounted = true;
+      let stateSub = null;
+      let errorSub = null;
+
+      const applyNativeState = (state) => {
+        if (!mounted || !state) return;
+        const curQ = queueRef.current || [];
+        const rawIdx = typeof state.currentIndex === 'number' ? state.currentIndex : 0;
+        let resolvedIdx = rawIdx;
+        let resolvedTrack = curQ[rawIdx];
+
+        if (state.mediaId && (!resolvedTrack || (resolvedTrack.id !== state.mediaId && resolvedTrack.audioUrl !== state.mediaId))) {
+          const foundIdx = curQ.findIndex(t => t.id === state.mediaId || t.audioUrl === state.mediaId);
+          if (foundIdx !== -1) {
+            resolvedIdx = foundIdx;
+            resolvedTrack = curQ[foundIdx];
+          }
+        }
+
+        if (!resolvedTrack && state.hasMedia && state.title) {
+          resolvedTrack = {
+            id: state.mediaId || `native-${rawIdx}`,
+            title: state.title,
+            artist: state.artist || 'AUREX',
+            album: state.album || 'AUREX',
+            artwork: state.artwork || LOCAL_CATALOG[0]?.artwork || '',
+            audioUrl: ''
+          };
+        }
+
+        if (resolvedTrack) {
+          const trackChanged = currentTrackRef.current?.id !== resolvedTrack.id;
+          if (resolvedIdx !== currentIndexRef.current && resolvedIdx >= 0 && resolvedIdx < curQ.length) {
+            setCurrentIndex(resolvedIdx);
+            currentIndexRef.current = resolvedIdx;
+          }
+          if (trackChanged) {
+            setCurrentTrack(resolvedTrack);
+            currentTrackRef.current = resolvedTrack;
+            recordPlayedTrack(resolvedTrack);
+            setHistory(prev => {
+              const targetCanon = getCanonicalTitle(resolvedTrack.title);
+              const filtered = prev.filter(
+                t => t.id !== resolvedTrack.id && getCanonicalTitle(t.title) !== targetCanon
+              );
+              const updated = [resolvedTrack, ...filtered].slice(0, 30);
+              try {
+                localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(updated));
+              } catch {
+                // ignore quota errors
+              }
+              return updated;
+            });
+          }
+        }
+
+        if (typeof state.isPlaying === 'boolean') {
+          setIsPlaying(state.isPlaying);
+          isPlayingRef.current = state.isPlaying;
+        }
+        if (typeof state.isBuffering === 'boolean') {
+          setIsBuffering(state.isBuffering);
+        }
+        if (typeof state.currentTimeSec === 'number' && !isNaN(state.currentTimeSec)) {
+          setCurrentTime(state.currentTimeSec);
+          currentTimeRef.current = state.currentTimeSec;
+        }
+        if (typeof state.durationSec === 'number' && state.durationSec > 0) {
+          setDuration(state.durationSec);
+          durationRef.current = state.durationSec;
+        }
+        if (typeof state.shuffle === 'boolean' && state.shuffle !== isShuffleRef.current) {
+          setIsShuffleState(state.shuffle);
+          isShuffleRef.current = state.shuffle;
+        }
+        if (state.repeatMode && state.repeatMode !== repeatModeRef.current) {
+          setRepeatModeState(state.repeatMode);
+          repeatModeRef.current = state.repeatMode;
+        }
+
+        if (state.isFullSync) {
+          persistLastSession({
+            track: resolvedTrack || currentTrackRef.current,
+            currentIndex: resolvedIdx,
+            currentTime: typeof state.currentTimeSec === 'number' ? state.currentTimeSec : currentTimeRef.current,
+            duration: (typeof state.durationSec === 'number' && state.durationSec > 0) ? state.durationSec : durationRef.current
+          });
+        }
+      };
+
+      const initNative = async () => {
+        try {
+          stateSub = await AurexAudio.addListener('playbackState', applyNativeState);
+          errorSub = await AurexAudio.addListener('playbackError', (err) => {
+            if (err?.message) {
+              console.warn('Native ExoPlayer error:', err.message);
+            }
+          });
+
+          const liveState = await AurexAudio.getState();
+          if (!mounted) return;
+          if (liveState?.hasMedia) {
+            // Activity recreated while MediaSessionService was active — reattach seamlessly without resetting queue!
+            applyNativeState({ ...liveState, isFullSync: true });
+          } else if (initialSession?.track) {
+            const restoredQueue = Array.isArray(initialSession.queue) && initialSession.queue.length > 0
+              ? initialSession.queue
+              : [initialSession.track];
+            const restoredIdx = Math.max(0, Math.min(Number(initialSession.currentIndex) || 0, restoredQueue.length - 1));
+            await AurexAudio.setQueueAndPlay({
+              tracks: restoredQueue,
+              startIndex: restoredIdx,
+              startPositionSec: Number(initialSession.currentTime) || 0,
+              autoPlay: false,
+              shuffle: Boolean(initialSession.isShuffle),
+              repeatMode: initialSession.repeatMode || 'off',
+              playbackRate: 1.0,
+              volume: volumeRef.current
+            }).catch(() => {});
+          }
+        } catch (err) {
+          console.warn('Native AurexAudio init warning:', err?.message || err);
+        }
+      };
+
+      initNative();
+      return () => {
+        mounted = false;
+        stateSub?.remove?.();
+        errorSub?.remove?.();
+      };
+    }
+
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.preload = 'auto';
+    if (initialSession?.track) {
+      syncMediaSessionMetadata(initialSession.track, 'paused');
+      syncMediaSessionPosition(Number(initialSession.currentTime) || 0, durationRef.current, 1);
+      if (initialSession.track.audioUrl && (!audio.src || audio.src === '' || audio.src === 'about:blank')) {
+        audio.src = initialSession.track.audioUrl;
+        audio.preload = 'metadata';
+        audio.load();
+      }
+    }
+  }, [initialSession, isNative, persistLastSession, recordPlayedTrack, syncMediaSessionMetadata, syncMediaSessionPosition]);
+
+  const showToast = useCallback((msg) => {
+    setToastMessage(msg);
+    if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
+    toastTimeoutRef.current = setTimeout(() => {
+      setToastMessage(null);
+    }, 2800);
+  }, []);
+
   // Core Play Function
   // Options:
   //   keepQueue: true when launching a playlist/mix/chart ("Play All" or Daily Mix)
@@ -434,7 +570,7 @@ export function PlayerProvider({ children }) {
   const playTrack = useCallback((track, newQueue = null, options = {}) => {
     if (!track) return;
     const audio = audioRef.current;
-    if (!audio) return;
+    if (!isNative && !audio) return;
     const requestId = ++playRequestIdRef.current;
 
     // Keep OS AudioFocus & MediaSession alive across track transitions (never call audio.pause()/audio.load() here)
@@ -526,57 +662,79 @@ export function PlayerProvider({ children }) {
     setCurrentTrack(track);
     currentTrackRef.current = track;
 
-    // Resolve valid audio stream immediately & start audio.play() BEFORE blocking localStorage serialization
+    // Resolve valid audio stream
     let src = track.audioUrl;
     if (!src || badUrlsRef.current.has(src)) {
       const fallbackRelated = getInstantRelatedTracks(track);
       src = fallbackRelated[0]?.audioUrl || LOCAL_CATALOG[0].audioUrl;
     }
 
-    audio.preload = 'auto';
-    audio.src = src;
-    audio.playbackRate = playbackRateRef.current;
-    setIsBuffering(true);
-    setIsPlaying(true);
-    isPlayingRef.current = true;
+    if (isNative) {
+      setIsBuffering(true);
+      setIsPlaying(true);
+      isPlayingRef.current = true;
+      if (fromQueue && queueIndex !== null) {
+        AurexAudio.jumpToIndex({ index: savedIndex }).catch(() => {});
+      } else {
+        AurexAudio.setQueueAndPlay({
+          tracks: savedQueue.map(item => item === track ? { ...item, audioUrl: src } : item),
+          startIndex: savedIndex,
+          startPositionSec: 0,
+          autoPlay: true,
+          shuffle: isShuffleRef.current,
+          repeatMode: repeatModeRef.current,
+          playbackRate: playbackRateRef.current,
+          volume: isMutedRef.current ? 0 : volumeRef.current
+        }).catch(() => {});
+      }
+    } else {
+      audio.preload = 'auto';
+      audio.src = src;
+      audio.playbackRate = playbackRateRef.current;
+      setIsBuffering(true);
+      setIsPlaying(true);
+      isPlayingRef.current = true;
 
-    const playPromise = audio.play();
-    if (playPromise !== undefined) {
-      playPromise
-        .then(() => {
-          if (playRequestIdRef.current !== requestId) return;
-          clearSwitchGuard();
-          consecutiveErrorCountRef.current = 0;
-          setIsPlaying(true);
-          isPlayingRef.current = true;
-          setIsBuffering(false);
-          syncMediaSessionMetadata(track, 'playing');
-          const liveDur = (audio.duration && Number.isFinite(audio.duration) && audio.duration > 0)
-            ? audio.duration
-            : nextDur;
-          syncMediaSessionPosition(audio.currentTime || 0, liveDur, playbackRateRef.current);
-        })
-        .catch(err => {
-          if (playRequestIdRef.current !== requestId) return;
-          if (err.name === 'AbortError') return;
-          clearSwitchGuard();
-          console.warn('Playback paused/blocked:', err.message);
-          setIsPlaying(false);
-          isPlayingRef.current = false;
-          setIsBuffering(false);
-          if (typeof window !== 'undefined' && 'mediaSession' in navigator) {
-            try {
-              navigator.mediaSession.playbackState = 'paused';
-            } catch {
-              // ignore
+      const playPromise = audio.play();
+      if (playPromise !== undefined) {
+        playPromise
+          .then(() => {
+            if (playRequestIdRef.current !== requestId) return;
+            clearSwitchGuard();
+            consecutiveErrorCountRef.current = 0;
+            setIsPlaying(true);
+            isPlayingRef.current = true;
+            setIsBuffering(false);
+            syncMediaSessionMetadata(track, 'playing');
+            const liveDur = (audio.duration && Number.isFinite(audio.duration) && audio.duration > 0)
+              ? audio.duration
+              : nextDur;
+            syncMediaSessionPosition(audio.currentTime || 0, liveDur, playbackRateRef.current);
+          })
+          .catch(err => {
+            if (playRequestIdRef.current !== requestId) return;
+            if (err.name === 'AbortError') return;
+            clearSwitchGuard();
+            console.warn('Playback paused/blocked:', err.message);
+            setIsPlaying(false);
+            isPlayingRef.current = false;
+            setIsBuffering(false);
+            if (typeof window !== 'undefined' && 'mediaSession' in navigator) {
+              try {
+                navigator.mediaSession.playbackState = 'paused';
+              } catch {
+                // ignore
+              }
             }
-          }
-        });
+          });
+      }
     }
 
     // Non-blocking anti-repeat tracking, history & session persistence + adjacent pre-warming
     recordPlayedTrack(track);
-    scheduleAdjacentAudioPrefetch(savedQueue, savedIndex);
+    if (!isNative) {
+      scheduleAdjacentAudioPrefetch(savedQueue, savedIndex);
+    }
 
     const scheduleDeferredSave = () => {
       setHistory(prev => {
@@ -609,7 +767,7 @@ export function PlayerProvider({ children }) {
     } else {
       scheduleDeferredSave();
     }
-  }, [clearSwitchGuard, persistLastSession, recordPlayedTrack, scheduleAdjacentAudioPrefetch, syncMediaSessionMetadata, syncMediaSessionPosition]);
+  }, [clearSwitchGuard, isNative, persistLastSession, recordPlayedTrack, scheduleAdjacentAudioPrefetch, syncMediaSessionMetadata, syncMediaSessionPosition]);
 
   // Background Related Info & Radio Tail Upgrader (NEVER mutates active Playlist queues!)
   useEffect(() => {
@@ -661,22 +819,33 @@ export function PlayerProvider({ children }) {
         userQueuedAhead.forEach(t => extractDedupKeys(t).forEach(k => qExclude.add(k)));
 
         let nextQueue = prevQueue;
+        let nativeAction = null;
         if (needsInitialRadioTail) {
           const cleanFresh = deduplicateTracks(freshRelated, qExclude).slice(0, 14);
           if (cleanFresh.length > 0) {
             nextQueue = [...head, ...userQueuedAhead, ...cleanFresh];
+            nativeAction = { type: 'replaceUpcoming', tracks: [...userQueuedAhead, ...cleanFresh] };
           }
         } else if (isAutoplayRef.current && ahead.length <= 3) {
           ahead.forEach(t => extractDedupKeys(t).forEach(k => qExclude.add(k)));
           const extra = deduplicateTracks(freshRelated, qExclude).slice(0, 10);
           if (extra.length > 0) {
             nextQueue = [...prevQueue, ...extra];
+            nativeAction = { type: 'appendQueue', tracks: extra };
           }
         }
 
         if (nextQueue !== prevQueue) {
           queueRef.current = nextQueue;
-          scheduleAdjacentAudioPrefetch(nextQueue, idx);
+          if (isNative && nativeAction) {
+            if (nativeAction.type === 'replaceUpcoming') {
+              AurexAudio.replaceUpcoming({ tracks: nativeAction.tracks }).catch(() => {});
+            } else if (nativeAction.type === 'appendQueue') {
+              AurexAudio.appendQueue({ tracks: nativeAction.tracks }).catch(() => {});
+            }
+          } else if (!isNative) {
+            scheduleAdjacentAudioPrefetch(nextQueue, idx);
+          }
         }
         return nextQueue;
       });
@@ -685,7 +854,7 @@ export function PlayerProvider({ children }) {
     return () => {
       controller.abort();
     };
-  }, [currentTrack, scheduleAdjacentAudioPrefetch]);
+  }, [currentTrack, isNative, scheduleAdjacentAudioPrefetch]);
 
   const startRadio = useCallback((track) => {
     if (!track) return;
@@ -718,14 +887,21 @@ export function PlayerProvider({ children }) {
 
       const nextQ = [...head, ...userQueued, ...fresh];
       queueRef.current = nextQ;
+      if (isNative) {
+        AurexAudio.replaceUpcoming({ tracks: [...userQueued, ...fresh] }).catch(() => {});
+      }
       persistLastSession({ queue: nextQ, currentIndex: curIdx });
       return nextQ;
     });
-  }, [persistLastSession, showToast]);
+  }, [isNative, persistLastSession, showToast]);
 
   // Next Track Engine — 100% Synchronous inside lockscreen / notification / ended events!
   const handleNextTrack = useCallback((options = {}) => {
     const { fromEnded = false } = options;
+    if (isNative && !fromEnded) {
+      AurexAudio.next().catch(() => {});
+      return;
+    }
     const audio = audioRef.current;
     const curQueue = queueRef.current || [];
     const curIdx = currentIndexRef.current;
@@ -838,29 +1014,37 @@ export function PlayerProvider({ children }) {
     }
 
     clearSwitchGuard();
-  }, [clearSwitchGuard, persistLastSession, playTrack, syncMediaSessionPosition]);
+  }, [clearSwitchGuard, isNative, persistLastSession, playTrack, syncMediaSessionPosition]);
 
   const seekTo = useCallback((seconds) => {
     const audio = audioRef.current;
     pendingResumeTimeRef.current = null;
-    if (audio && !isNaN(seconds)) {
-      const liveDuration = (audio.duration && !isNaN(audio.duration) && audio.duration > 0)
+    if (!isNaN(seconds)) {
+      const liveDuration = (!isNative && audio && audio.duration && !isNaN(audio.duration) && audio.duration > 0)
         ? audio.duration
         : durationRef.current;
       const safeTime = Math.max(0, Math.min(seconds, liveDuration));
-      try {
-        audio.currentTime = safeTime;
-      } catch (err) {
-        console.warn('Seek error:', err);
+      if (isNative) {
+        AurexAudio.seekTo({ seconds: safeTime }).catch(() => {});
+      } else if (audio) {
+        try {
+          audio.currentTime = safeTime;
+        } catch (err) {
+          console.warn('Seek error:', err);
+        }
+        syncMediaSessionPosition(safeTime, liveDuration, playbackRateRef.current);
       }
       setCurrentTime(safeTime);
       currentTimeRef.current = safeTime;
-      syncMediaSessionPosition(safeTime, liveDuration, playbackRateRef.current);
       persistLastSession({ currentTime: safeTime });
     }
-  }, [persistLastSession, syncMediaSessionPosition]);
+  }, [isNative, persistLastSession, syncMediaSessionPosition]);
 
   const handlePrevTrack = useCallback(() => {
+    if (isNative) {
+      AurexAudio.previous().catch(() => {});
+      return;
+    }
     const curQueue = queueRef.current || [];
     if (curQueue.length === 0) return;
     const audio = audioRef.current;
@@ -889,15 +1073,22 @@ export function PlayerProvider({ children }) {
       }
       playTrack(curQueue[decision.index], null, { fromQueue: true, queueIndex: decision.index });
     }
-  }, [playTrack, seekTo]);
+  }, [isNative, playTrack, seekTo]);
 
   const resumePlayback = useCallback(() => {
-    const audio = audioRef.current;
     const track = currentTrackRef.current;
-    if (!audio || !track) return;
+    if (!track) return;
 
     consecutiveErrorCountRef.current = 0;
     setPlayerMediaMode('song');
+
+    if (isNative) {
+      AurexAudio.play().catch(() => {});
+      return;
+    }
+
+    const audio = audioRef.current;
+    if (!audio) return;
     syncMediaSessionMetadata(track, 'playing');
 
     if (!audio.src || audio.src === '' || audio.src === 'about:blank') {
@@ -925,50 +1116,59 @@ export function PlayerProvider({ children }) {
         isPlayingRef.current = false;
       });
     }
-  }, [clearSwitchGuard, syncMediaSessionMetadata]);
+  }, [clearSwitchGuard, isNative, syncMediaSessionMetadata]);
 
   const pausePlayback = useCallback(() => {
-    const audio = audioRef.current;
     clearSwitchGuard();
-    if (audio && !audio.paused) {
-      audio.pause();
+    if (isNative) {
+      AurexAudio.pause().catch(() => {});
+    } else {
+      const audio = audioRef.current;
+      if (audio && !audio.paused) {
+        audio.pause();
+      }
+      if (typeof window !== 'undefined' && 'mediaSession' in navigator) {
+        try {
+          navigator.mediaSession.playbackState = 'paused';
+        } catch {
+          // ignore
+        }
+      }
     }
     setIsPlaying(false);
     isPlayingRef.current = false;
-    if (typeof window !== 'undefined' && 'mediaSession' in navigator) {
-      try {
-        navigator.mediaSession.playbackState = 'paused';
-      } catch {
-        // ignore
-      }
-    }
     persistLastSession();
-  }, [clearSwitchGuard, persistLastSession]);
+  }, [clearSwitchGuard, isNative, persistLastSession]);
 
   const stopPlayback = useCallback(() => {
-    const audio = audioRef.current;
     clearSwitchGuard();
-    if (audio) {
-      audio.pause();
-      try {
-        audio.currentTime = 0;
-      } catch {
-        // ignore
+    if (isNative) {
+      AurexAudio.pause().catch(() => {});
+      AurexAudio.seekTo({ seconds: 0 }).catch(() => {});
+    } else {
+      const audio = audioRef.current;
+      if (audio) {
+        audio.pause();
+        try {
+          audio.currentTime = 0;
+        } catch {
+          // ignore
+        }
+      }
+      if (typeof window !== 'undefined' && 'mediaSession' in navigator) {
+        try {
+          navigator.mediaSession.playbackState = 'paused';
+        } catch {
+          // ignore
+        }
       }
     }
     setCurrentTime(0);
     currentTimeRef.current = 0;
     setIsPlaying(false);
     isPlayingRef.current = false;
-    if (typeof window !== 'undefined' && 'mediaSession' in navigator) {
-      try {
-        navigator.mediaSession.playbackState = 'paused';
-      } catch {
-        // ignore
-      }
-    }
     persistLastSession({ currentTime: 0 });
-  }, [clearSwitchGuard, persistLastSession]);
+  }, [clearSwitchGuard, isNative, persistLastSession]);
 
   const togglePlay = useCallback(() => {
     const track = currentTrackRef.current;
@@ -983,24 +1183,27 @@ export function PlayerProvider({ children }) {
 
   const seekForward10 = useCallback(() => {
     const audio = audioRef.current;
-    const cur = (audio && !isNaN(audio.currentTime) && audio.currentTime >= 0)
+    const cur = (!isNative && audio && !isNaN(audio.currentTime) && audio.currentTime >= 0)
       ? audio.currentTime
       : currentTimeRef.current;
     seekTo(cur + 10);
-  }, [seekTo]);
+  }, [isNative, seekTo]);
 
   const seekBackward10 = useCallback(() => {
     const audio = audioRef.current;
-    const cur = (audio && !isNaN(audio.currentTime) && audio.currentTime >= 0)
+    const cur = (!isNative && audio && !isNaN(audio.currentTime) && audio.currentTime >= 0)
       ? audio.currentTime
       : currentTimeRef.current;
     seekTo(cur - 10);
-  }, [seekTo]);
+  }, [isNative, seekTo]);
 
   const setVolumeLevel = useCallback((val) => {
     const safeVol = Math.max(0, Math.min(1, val));
-    const audio = audioRef.current;
-    if (audio) audio.volume = safeVol;
+    if (isNative) {
+      AurexAudio.setVolume({ volume: safeVol }).catch(() => {});
+    } else if (audioRef.current) {
+      audioRef.current.volume = safeVol;
+    }
     setVolume(safeVol);
     volumeRef.current = safeVol;
     setIsMuted(safeVol === 0);
@@ -1010,38 +1213,47 @@ export function PlayerProvider({ children }) {
     } catch {
       // ignore
     }
-  }, []);
+  }, [isNative]);
 
   const toggleMute = useCallback(() => {
-    const audio = audioRef.current;
     if (isMutedRef.current) {
       const target = volumeRef.current > 0 ? volumeRef.current : 0.85;
-      if (audio) audio.volume = target;
+      if (isNative) {
+        AurexAudio.setVolume({ volume: target }).catch(() => {});
+      } else if (audioRef.current) {
+        audioRef.current.volume = target;
+      }
       setVolume(target);
       volumeRef.current = target;
       setIsMuted(false);
       isMutedRef.current = false;
     } else {
-      if (audio) audio.volume = 0;
+      if (isNative) {
+        AurexAudio.setVolume({ volume: 0 }).catch(() => {});
+      } else if (audioRef.current) {
+        audioRef.current.volume = 0;
+      }
       setIsMuted(true);
       isMutedRef.current = true;
     }
-  }, []);
+  }, [isNative]);
 
   const setPlaybackRate = useCallback((rate) => {
-    const audio = audioRef.current;
-    if (audio) {
+    if (isNative) {
+      AurexAudio.setPlaybackRate({ rate }).catch(() => {});
+    } else if (audioRef.current) {
+      const audio = audioRef.current;
       audio.defaultPlaybackRate = rate;
       audio.playbackRate = rate;
-      setPlaybackRateState(rate);
-      playbackRateRef.current = rate;
       const liveDur = (audio.duration && Number.isFinite(audio.duration) && audio.duration > 0)
         ? audio.duration
         : durationRef.current;
       syncMediaSessionPosition(audio.currentTime || currentTimeRef.current, liveDur, rate);
-      showToast(`Playback speed set to ${rate}x`);
     }
-  }, [showToast, syncMediaSessionPosition]);
+    setPlaybackRateState(rate);
+    playbackRateRef.current = rate;
+    showToast(`Playback speed set to ${rate}x`);
+  }, [isNative, showToast, syncMediaSessionPosition]);
 
   const setTimerMinutes = useCallback((mins) => {
     if (sleepTimerIntervalRef.current) {
@@ -1116,8 +1328,9 @@ export function PlayerProvider({ children }) {
     });
   }, [showToast]);
 
-  // Direct HTML5 Audio Events & OS MediaSession Bindings (single persistent engine)
+  // Direct HTML5 Audio Events & OS MediaSession Bindings (Web/PWA only; Native Android uses AurexPlaybackService)
   useEffect(() => {
+    if (isNative) return;
     const audio = audioRef.current;
     if (!audio) return;
     audio.volume = volumeRef.current;
@@ -1391,7 +1604,7 @@ export function PlayerProvider({ children }) {
         });
       }
     };
-  }, [clearSwitchGuard, handleNextTrack, handlePrevTrack, pausePlayback, persistLastSession, playTrack, requestSwAudioPrecache, resumePlayback, seekBackward10, seekForward10, seekTo, showToast, stopPlayback, syncMediaSessionPosition]);
+  }, [clearSwitchGuard, handleNextTrack, handlePrevTrack, isNative, pausePlayback, persistLastSession, playTrack, requestSwAudioPrecache, resumePlayback, seekBackward10, seekForward10, seekTo, showToast, stopPlayback, syncMediaSessionPosition]);
 
   // Network Online/Offline recovery + cleanup on unmount
   useEffect(() => {
@@ -1462,6 +1675,10 @@ export function PlayerProvider({ children }) {
       if (document.visibilityState === 'hidden') {
         persistLastSession();
       } else if (document.visibilityState === 'visible') {
+        if (isNative) {
+          AurexAudio.getState().catch(() => {});
+          return;
+        }
         const audio = audioInstance;
         const track = currentTrackRef.current;
         if (audio && track) {
@@ -1494,11 +1711,11 @@ export function PlayerProvider({ children }) {
       if (audioPrefetchTimerRef.current) clearTimeout(audioPrefetchTimerRef.current);
       if (audioPrefetchAbortRef.current) audioPrefetchAbortRef.current.abort();
       if (searchAbortRef.current) searchAbortRef.current.abort();
-      if (audioInstance) {
+      if (!isNative && audioInstance) {
         audioInstance.pause();
       }
     };
-  }, [persistLastSession, syncMediaSessionMetadata, syncMediaSessionPosition]);
+  }, [isNative, persistLastSession, syncMediaSessionMetadata, syncMediaSessionPosition]);
 
   const addToQueue = useCallback((track) => {
     if (!track) return;
@@ -1511,11 +1728,14 @@ export function PlayerProvider({ children }) {
       }
       const next = [...prev, flagged];
       queueRef.current = next;
+      if (isNative) {
+        AurexAudio.appendQueue({ tracks: [flagged] }).catch(() => {});
+      }
       persistLastSession({ queue: next, currentIndex: curIdx });
       return next;
     });
     showToast(`Added "${track.title}" to queue`);
-  }, [persistLastSession, showToast]);
+  }, [isNative, persistLastSession, showToast]);
 
   const playNextInQueue = useCallback((track) => {
     if (!track) return;
@@ -1531,17 +1751,25 @@ export function PlayerProvider({ children }) {
       const next = [...before, flagged, ...after];
       queueRef.current = next;
       visitedShuffleIndicesRef.current.delete(insertPos);
-      scheduleAdjacentAudioPrefetch(next, curIdx);
+      if (isNative) {
+        AurexAudio.playNext({ track: flagged }).catch(() => {});
+      } else {
+        scheduleAdjacentAudioPrefetch(next, curIdx);
+      }
       persistLastSession({ queue: next, currentIndex: curIdx });
       return next;
     });
     showToast(`Playing "${track.title}" next`);
-  }, [persistLastSession, scheduleAdjacentAudioPrefetch, showToast]);
+  }, [isNative, persistLastSession, scheduleAdjacentAudioPrefetch, showToast]);
 
   const removeFromQueue = useCallback((idx) => {
     const curIdx = currentIndexRef.current;
     if (idx === curIdx || idx < 0 || idx >= queueRef.current.length) return;
     const nextIdx = idx < curIdx ? curIdx - 1 : curIdx;
+
+    if (isNative) {
+      AurexAudio.removeQueueItem({ index: idx }).catch(() => {});
+    }
 
     setQueue(prev => {
       if (idx < 0 || idx >= prev.length) return prev;
@@ -1568,7 +1796,7 @@ export function PlayerProvider({ children }) {
       setCurrentIndex(nextIdx);
       currentIndexRef.current = nextIdx;
     }
-  }, [persistLastSession]);
+  }, [isNative, persistLastSession]);
 
   // Custom Playlist Operations
   const createPlaylist = useCallback((name) => {
@@ -1691,17 +1919,23 @@ export function PlayerProvider({ children }) {
     } else {
       shuffleNavHistoryRef.current = [];
     }
+    if (isNative) {
+      AurexAudio.setShuffle({ enabled: Boolean(val) }).catch(() => {});
+    }
     persistLastSession({ isShuffle: val });
     showToast(val ? 'Shuffle enabled (Zero-repeat smart shuffle)' : 'Shuffle turned off');
-  }, [persistLastSession, showToast]);
+  }, [isNative, persistLastSession, showToast]);
 
   const setRepeatMode = useCallback((mode) => {
     setRepeatModeState(mode);
     repeatModeRef.current = mode;
+    if (isNative) {
+      AurexAudio.setRepeatMode({ mode }).catch(() => {});
+    }
     persistLastSession({ repeatMode: mode });
     const label = mode === 'one' ? 'Repeat: Current Song' : mode === 'all' ? 'Repeat: Queue' : 'Repeat: Off';
     showToast(label);
-  }, [persistLastSession, showToast]);
+  }, [isNative, persistLastSession, showToast]);
 
   const contextValue = useMemo(() => ({
     audioRef,
@@ -1741,6 +1975,8 @@ export function PlayerProvider({ children }) {
     startRadio,
     refreshRelatedQueue,
     togglePlay,
+    pausePlayback,
+    resumePlayback,
     handleNextTrack,
     handlePrevTrack,
     seekTo,
@@ -1798,6 +2034,8 @@ export function PlayerProvider({ children }) {
     likedTracks,
     playNextInQueue,
     playTrack,
+    pausePlayback,
+    resumePlayback,
     playbackRate,
     playerMediaMode,
     queue,

@@ -1,5 +1,6 @@
 // Synchronized Studio Lyrics Engine for AUREX (Sound. Redefined.)
 // 100% Real-time Millisecond-Accurate LRC Timecodes from Studio Recordings & LRCLIB
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 
 export const BUILTIN_ACCURATE_LYRICS = {
   "kesariya": [
@@ -5463,6 +5464,48 @@ export function getBuiltinLyrics(trackTitle, artistName = '') {
   return null;
 }
 
+async function fetchLyricsJson(url, timeoutMs, externalSignal = null) {
+  if (externalSignal?.aborted) return null;
+  const isNative = typeof window !== 'undefined' && Capacitor.isNativePlatform();
+  if (isNative) {
+    try {
+      const res = await CapacitorHttp.get({
+        url,
+        headers: { 'User-Agent': 'AUREX-Music/1.0' },
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs
+      });
+      if (externalSignal?.aborted || !res || res.status < 200 || res.status >= 300) return null;
+      if (typeof res.data === 'string') {
+        try {
+          return JSON.parse(res.data);
+        } catch {
+          return null;
+        }
+      }
+      return res.data ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => controller.abort();
+  if (externalSignal) externalSignal.addEventListener('abort', onAbort, { once: true });
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timeout);
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    clearTimeout(timeout);
+    return null;
+  } finally {
+    if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
+  }
+}
+
 // Fetch synchronized lyrics:
 // 1) In-memory cache & instant Built-in 100% Studio LRC DB
 // 2) Live search query on LRCLIB sorted by duration & artist affinity
@@ -5491,50 +5534,38 @@ export async function fetchSynchronizedLyrics(trackTitle, artistName, durationSe
   try {
     if (signal?.aborted) return [];
     const searchQuery = encodeURIComponent(`${cleanTitle} ${cleanArtist}`.trim());
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
-    const onAbort = () => controller.abort();
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    const data = await fetchLyricsJson(`https://lrclib.net/api/search?q=${searchQuery}`, 5000, signal);
 
-    const searchRes = await fetch(`https://lrclib.net/api/search?q=${searchQuery}`, {
-      signal: controller.signal
-    });
-    clearTimeout(timeout);
-    if (signal) signal.removeEventListener('abort', onAbort);
+    if (Array.isArray(data) && data.length > 0) {
+      const artistToken = cleanArtist.split(' ')[0]?.toLowerCase() || '';
+      const syncedMatches = data.filter(item => item.syncedLyrics && item.syncedLyrics.length > 40);
 
-    if (searchRes.ok) {
-      const data = await searchRes.json();
-      if (Array.isArray(data) && data.length > 0) {
-        const artistToken = cleanArtist.split(' ')[0]?.toLowerCase() || '';
-        const syncedMatches = data.filter(item => item.syncedLyrics && item.syncedLyrics.length > 40);
+      if (syncedMatches.length > 0) {
+        syncedMatches.sort((a, b) => {
+          const aArtMatch = artistToken && (a.artistName || '').toLowerCase().includes(artistToken) ? 0 : 1;
+          const bArtMatch = artistToken && (b.artistName || '').toLowerCase().includes(artistToken) ? 0 : 1;
+          if (aArtMatch !== bArtMatch) return aArtMatch - bArtMatch;
+          return Math.abs((a.duration || targetDur) - targetDur) - Math.abs((b.duration || targetDur) - targetDur);
+        });
 
-        if (syncedMatches.length > 0) {
-          syncedMatches.sort((a, b) => {
-            const aArtMatch = artistToken && (a.artistName || '').toLowerCase().includes(artistToken) ? 0 : 1;
-            const bArtMatch = artistToken && (b.artistName || '').toLowerCase().includes(artistToken) ? 0 : 1;
-            if (aArtMatch !== bArtMatch) return aArtMatch - bArtMatch;
-            return Math.abs((a.duration || targetDur) - targetDur) - Math.abs((b.duration || targetDur) - targetDur);
-          });
-
-          const parsed = parseLrcLyrics(syncedMatches[0].syncedLyrics);
-          if (parsed.length > 0) {
-            setLyricsCache(cacheKey, parsed);
-            return parsed;
-          }
+        const parsed = parseLrcLyrics(syncedMatches[0].syncedLyrics);
+        if (parsed.length > 0) {
+          setLyricsCache(cacheKey, parsed);
+          return parsed;
         }
+      }
 
-        const bestPlain = data.find(item => item.plainLyrics && item.plainLyrics.length > 40);
-        if (bestPlain) {
-          const plainLines = bestPlain.plainLyrics.split('\n').map(l => l.trim()).filter(Boolean);
-          if (plainLines.length > 0) {
-            const step = Math.max(3, Math.floor(targetDur / plainLines.length));
-            const plainResult = plainLines.map((text, idx) => ({
-              time: idx * step,
-              text
-            }));
-            setLyricsCache(cacheKey, plainResult);
-            return plainResult;
-          }
+      const bestPlain = data.find(item => item.plainLyrics && item.plainLyrics.length > 40);
+      if (bestPlain) {
+        const plainLines = bestPlain.plainLyrics.split('\n').map(l => l.trim()).filter(Boolean);
+        if (plainLines.length > 0) {
+          const step = Math.max(3, Math.floor(targetDur / plainLines.length));
+          const plainResult = plainLines.map((text, idx) => ({
+            time: idx * step,
+            text
+          }));
+          setLyricsCache(cacheKey, plainResult);
+          return plainResult;
         }
       }
     }
@@ -5546,25 +5577,12 @@ export async function fetchSynchronizedLyrics(trackTitle, artistName, durationSe
   try {
     if (signal?.aborted) return [];
     const getUrl = `https://lrclib.net/api/get?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(cleanArtist)}`;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3500);
-    const onAbort = () => controller.abort();
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
-
-    const res = await fetch(getUrl, {
-      signal: controller.signal
-    });
-    clearTimeout(timeout);
-    if (signal) signal.removeEventListener('abort', onAbort);
-
-    if (res.ok) {
-      const item = await res.json();
-      if (item.syncedLyrics) {
-        const parsed = parseLrcLyrics(item.syncedLyrics);
-        if (parsed.length > 0) {
-          setLyricsCache(cacheKey, parsed);
-          return parsed;
-        }
+    const item = await fetchLyricsJson(getUrl, 3500, signal);
+    if (item && item.syncedLyrics) {
+      const parsed = parseLrcLyrics(item.syncedLyrics);
+      if (parsed.length > 0) {
+        setLyricsCache(cacheKey, parsed);
+        return parsed;
       }
     }
   } catch {

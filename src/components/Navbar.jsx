@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 import { LOCAL_CATALOG } from '../services/localCatalog';
+import { AurexAudio, isNativeAndroidAudio } from '../services/nativeAudio';
 
 export default function Navbar() {
   const { searchQuery, handleSearch, playTrack, audioQuality, setAudioQuality, showToast } = usePlayer();
@@ -108,9 +109,27 @@ export default function Navbar() {
     setIsListening(false);
   };
 
-  // Real Web Speech API Microphone Activation
-  const startVoiceSearch = () => {
+  // Real Web Speech API + Android Native Speech Recognizer fallback
+  const startVoiceSearch = async () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition && isNativeAndroidAudio()) {
+      try {
+        setIsListening(true);
+        setSpeechTranscript('');
+        setVoiceNotice('');
+        const res = await AurexAudio.startVoiceInput();
+        setIsListening(false);
+        if (res?.text && res.text.trim()) {
+          executeVoiceQuery(res.text.trim());
+        }
+      } catch {
+        setIsListening(false);
+        setVoiceNotice('Voice recognition is unavailable on this device.');
+        setTimeout(() => setVoiceNotice(''), 3500);
+      }
+      return;
+    }
 
     if (!SpeechRecognition) {
       setVoiceNotice('Voice search is not supported in this browser. Please type your search.');

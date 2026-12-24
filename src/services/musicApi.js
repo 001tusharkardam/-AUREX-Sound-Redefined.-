@@ -1,4 +1,5 @@
 import CryptoJS from 'crypto-js';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { LOCAL_CATALOG, NEW_ALBUM_RELEASES } from './localCatalog.js';
 
 const DEFAULT_ARTWORK = 'https://c.saavncdn.com/423/Arijit-Singh-All-Time-Best-Hindi-Hit-Love-Songs-Collection-Hindi-2026-20261008160834-500x500.jpg';
@@ -305,6 +306,35 @@ function parseSaavnTrack(item, idx = 0, idPrefix = 'saavn') {
 
 async function fetchJsonWithTimeout(url, timeoutMs = 6000, externalSignal = null) {
   if (externalSignal?.aborted) return null;
+
+  const isNative = typeof window !== 'undefined' && Capacitor.isNativePlatform();
+  if (isNative) {
+    const resolvedUrl = url.startsWith('/api/saavn')
+      ? `https://www.jiosaavn.com${url.slice('/api/saavn'.length)}`
+      : url;
+    try {
+      const res = await CapacitorHttp.get({
+        url: resolvedUrl,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+        },
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs
+      });
+      if (externalSignal?.aborted || !res || res.status < 200 || res.status >= 300) return null;
+      if (typeof res.data === 'string') {
+        try {
+          return JSON.parse(res.data);
+        } catch {
+          return null;
+        }
+      }
+      return res.data ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const onExternalAbort = () => controller.abort();

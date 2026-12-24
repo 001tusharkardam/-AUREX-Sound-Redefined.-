@@ -49,6 +49,7 @@ export default function ExpandedPlayer() {
     isAutoplay,
 
     togglePlay,
+    pausePlayback,
     playTrack,
     startRadio,
     refreshRelatedQueue,
@@ -187,7 +188,9 @@ export default function ExpandedPlayer() {
   const handleModeChange = (mode) => {
     setPlayerMediaMode(mode);
     if (mode === 'video' && isPlaying) {
-      if (audioRef.current) {
+      if (pausePlayback) {
+        pausePlayback();
+      } else if (audioRef.current) {
         audioRef.current.pause();
       }
     }
