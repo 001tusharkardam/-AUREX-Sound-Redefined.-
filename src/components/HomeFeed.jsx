@@ -174,7 +174,7 @@ export default function HomeFeed({ onOpenPlaylist }) {
         <div className="greeting-text-wrap">
           <span className="greeting-pill">
             <Sparkles size={13} className="sparkle-gold" />
-            <span>VIP Studio Audio • 320kbps Ultra HD</span>
+            <span>AUREX • SOUND. REDEFINED.</span>
           </span>
           <h1 className="greeting-heading">{getGreeting()}, Music Lover</h1>
         </div>

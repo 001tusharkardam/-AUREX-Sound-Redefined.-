@@ -52,7 +52,7 @@ export default function SongList({ songs, title = "Songs", keepQueue = false, qu
   };
 
   const handleShare = async (song) => {
-    const shareText = `Listening to "${song.title}" by ${song.artist} on Flipkart Music`;
+    const shareText = `Listening to "${song.title}" by ${song.artist} on AUREX`;
     try {
       if (navigator.share) {
         await navigator.share({ title: song.title, text: shareText, url: window.location.href });

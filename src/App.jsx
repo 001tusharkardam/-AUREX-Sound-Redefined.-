@@ -63,7 +63,7 @@ function MainContent() {
 
               {isSearching ? (
                 <div className="searching-skeleton">
-                  <div className="skeleton-title">Searching Flipkart Music for "{searchQuery}"...</div>
+                  <div className="skeleton-title">Searching AUREX for "{searchQuery}"...</div>
                   <div className="eq-container" style={{ margin: '20px 0' }}>
                     <div className="eq-bar" />
                     <div className="eq-bar" />

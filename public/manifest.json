@@ -1,10 +1,10 @@
 {
-  "name": "Flipkart Music",
-  "short_name": "FK Music",
-  "description": "High-fidelity music streaming with 320kbps HD audio, OTP authentication, and curated playlists.",
+  "name": "AUREX",
+  "short_name": "AUREX",
+  "description": "AUREX — Sound. Redefined. High-fidelity 320kbps studio audio streaming, synchronized lyrics, and curated mixes.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0a0a0f",
+  "background_color": "#000000",
   "theme_color": "#0a0a0f",
   "orientation": "portrait-primary",
   "scope": "/",
@@ -18,7 +18,7 @@
       "purpose": "any"
     },
     {
-      "src": "/icon-192.png",
+      "src": "/icon-maskable-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "maskable"
@@ -30,7 +30,7 @@
       "purpose": "any"
     },
     {
-      "src": "/icon-512.png",
+      "src": "/icon-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

@@ -1,4 +1,4 @@
-// 100% Complete Full-Length 320kbps Studio Audio Streams for Flipkart Music
+// 100% Complete Full-Length 320kbps Studio Audio Streams for AUREX (Sound. Redefined.)
 export const LOCAL_CATALOG = [
   {
     id: 'local-kesariya',

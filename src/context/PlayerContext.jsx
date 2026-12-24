@@ -295,8 +295,8 @@ export function PlayerProvider({ children }) {
 
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track.title || 'Unknown Track',
-        artist: track.artist || 'Flipkart Music',
-        album: track.album || 'Flipkart Music',
+        artist: track.artist || 'AUREX',
+        album: track.album || 'AUREX',
         artwork: artworkList
       });
       if (stateOverride) {
@@ -1125,7 +1125,7 @@ export function PlayerProvider({ children }) {
     const findOfflineCachedTrack = async (excludeSrc) => {
       if (typeof caches === 'undefined') return null;
       try {
-        const cache = await caches.open('flipkart-music-audio-v1');
+        const cache = await caches.open('aurex-audio-v1');
         const curQueue = queueRef.current || [];
         const pool = [...curQueue.slice(currentIndexRef.current + 1), ...curQueue, ...LOCAL_CATALOG];
         for (let i = 0; i < pool.length; i++) {

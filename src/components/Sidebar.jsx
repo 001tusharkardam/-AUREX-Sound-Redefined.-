@@ -136,8 +136,8 @@ export default function Sidebar({ currentNav, setCurrentNav, activePlaylistId, s
       <div className="sidebar-footer glass-panel">
         <Radio size={24} className="radio-icon" />
         <div className="footer-text">
-          <span className="footer-title">Flipkart SuperCoins</span>
-          <span className="footer-sub">Earn 5 coins per hour streaming</span>
+          <span className="footer-title">A U R E X • Studio</span>
+          <span className="footer-sub">SOUND. REDEFINED. • 320kbps HD</span>
         </div>
       </div>
     </aside>

@@ -681,7 +681,7 @@ export default function ExpandedPlayer() {
                 <div className="artist-bio-card glass-panel">
                   <p className="bio-text">
                     {relatedData.artistBio ||
-                      `${currentTrack.artist} is a leading music phenomenon on Flipkart Music. Stream full-length original tracks, albums, and signature radio mixes.`}
+                      `${currentTrack.artist} is a leading music phenomenon on AUREX. Stream full-length original tracks, albums, and signature radio mixes.`}
                   </p>
                   <div className="bio-footer">
                     <span className="bio-stat">Verified Artist</span>

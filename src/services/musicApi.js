@@ -483,7 +483,7 @@ function processCategorizedResults(songs, query) {
     {
       id: `search-pl-1`,
       title: `${query.charAt(0).toUpperCase() + query.slice(1)} Radio`,
-      description: `Flipkart Music Studio Mix featuring ${songs.slice(0, 3).map(s => s.title).join(', ')}`,
+      description: `AUREX Studio Mix featuring ${songs.slice(0, 3).map(s => s.title).join(', ')}`,
       artwork: songs[0]?.artwork || DEFAULT_ARTWORK,
       trackCount: `${songs.length} Tracks`,
       songs: songs.slice(0, 12)
@@ -777,6 +777,6 @@ export async function fetchRelatedMusic(track, excludeSet = new Set(), options =
     moreFromArtist: moreFromArtist.slice(0, 12),
     youMightLike: recommendedTracks.slice(0, 15),
     similarArtists: getSimilarArtists(mainArtist),
-    artistBio: `${mainArtist} is one of the top trending artists with millions of monthly streams. Explore their signature discography and curated related radio exclusively on Flipkart Music.`
+    artistBio: `${mainArtist} is one of the top trending artists with millions of monthly streams. Explore their signature discography and curated related radio exclusively on AUREX.`
   };
 }

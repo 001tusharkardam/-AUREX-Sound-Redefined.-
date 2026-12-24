@@ -241,15 +241,13 @@ export default function Navbar() {
       {/* Left: Brand Logo */}
       <div className="nav-left">
         <div className="brand-logo" onClick={() => handleClear()}>
-          <div className="logo-icon">
-            <Music size={22} className="logo-music" />
-            <span className="logo-sparkle">★</span>
+          <div className="logo-icon aurex-logo-icon">
+            <img src="/aurex-logo.png" alt="AUREX" className="logo-brand-img" />
           </div>
-          <div className="logo-text">
-            <span className="brand-flipkart">Flipkart</span>
-            <span className="brand-music">Music</span>
+          <div className="logo-wordmark">
+            <span className="brand-aurex">A U R E X</span>
+            <span className="brand-tagline">SOUND. REDEFINED.</span>
           </div>
-          <span className="plus-badge">PLUS</span>
         </div>
       </div>
 

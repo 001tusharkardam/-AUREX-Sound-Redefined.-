@@ -1,4 +1,4 @@
-// Synchronized Studio Lyrics Engine for Flipkart Music VIP
+// Synchronized Studio Lyrics Engine for AUREX (Sound. Redefined.)
 // 100% Real-time Millisecond-Accurate LRC Timecodes from Studio Recordings & LRCLIB
 
 export const BUILTIN_ACCURATE_LYRICS = {
@@ -5577,6 +5577,6 @@ export async function fetchSynchronizedLyrics(trackTitle, artistName, durationSe
     { time: 4, text: `Vocals & Performance by ${artistName || 'Artist'}` },
     { time: 10, text: '♪ (Enjoy the melody in 320kbps Ultra HD) ♪' },
     { time: Math.floor(targetDur * 0.4), text: '♪ (Instrumental Beats & Rhythm) ♪' },
-    { time: Math.floor(targetDur * 0.8), text: `♪ ${trackTitle} - Flipkart Music VIP ♪` }
+    { time: Math.floor(targetDur * 0.8), text: `♪ ${trackTitle} - AUREX ♪` }
   ];
 }

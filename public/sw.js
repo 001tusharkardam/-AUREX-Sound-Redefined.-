@@ -1,9 +1,18 @@
-const CACHE_NAME = 'flipkart-music-v3';
-const IMAGE_CACHE = 'flipkart-music-art-v1';
-const AUDIO_CACHE = 'flipkart-music-audio-v1';
+const CACHE_NAME = 'aurex-music-v4';
+const IMAGE_CACHE = 'aurex-art-v1';
+const AUDIO_CACHE = 'aurex-audio-v1';
 const MAX_AUDIO_CACHE = 12;
 const MAX_IMAGE_CACHE = 80;
-const STATIC_ASSETS = ['/', '/index.html', '/manifest.json', '/icon-192.png', '/icon-512.png'];
+const STATIC_ASSETS = [
+  '/',
+  '/index.html',
+  '/manifest.json',
+  '/aurex-logo.png',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/icon-maskable-192.png',
+  '/icon-maskable-512.png'
+];
 
 const pendingAudioFetches = new Set();
 
