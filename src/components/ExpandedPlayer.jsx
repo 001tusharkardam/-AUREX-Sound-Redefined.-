@@ -61,6 +61,8 @@ export default function ExpandedPlayer() {
     handleSearch
   } = usePlayer();
 
+  const overlayRef = useRef(null);
+  const bodyRef = useRef(null);
   const activeLyricRef = useRef(null);
   const lyricsScrollerRef = useRef(null);
   const isUserScrollingRef = useRef(false);
@@ -119,11 +121,32 @@ export default function ExpandedPlayer() {
   }, [currentTime, liveLyrics]);
 
   useEffect(() => {
-    if (expandedTab === 'lyrics' && activeLyricRef.current && !isUserScrollingRef.current) {
-      activeLyricRef.current.scrollIntoView({
-        behavior: 'smooth',
-        block: 'center'
-      });
+    if (overlayRef.current) overlayRef.current.scrollTop = 0;
+    if (bodyRef.current && expandedTab !== 'player') {
+      bodyRef.current.scrollTop = 0;
+    }
+  }, [expandedTab, isExpandedPlayerOpen]);
+
+  useEffect(() => {
+    if (expandedTab === 'lyrics' && !isUserScrollingRef.current) {
+      const container = lyricsScrollerRef.current;
+      const target = activeLyricRef.current;
+      if (container && target) {
+        const cRect = container.getBoundingClientRect();
+        const tRect = target.getBoundingClientRect();
+        const targetTop =
+          container.scrollTop +
+          (tRect.top - cRect.top) -
+          container.clientHeight / 2 +
+          target.offsetHeight / 2;
+        container.scrollTo({
+          top: Math.max(0, targetTop),
+          behavior: 'smooth'
+        });
+      }
+    }
+    if (overlayRef.current && overlayRef.current.scrollTop !== 0) {
+      overlayRef.current.scrollTop = 0;
     }
   }, [activeLyricIndex, expandedTab]);
 
@@ -171,6 +194,7 @@ export default function ExpandedPlayer() {
 
   return (
     <div
+      ref={overlayRef}
       className={`expanded-player-overlay glass-panel ${
         isPlayerFocusMobile ? 'mobile-focus-player' : 'mobile-focus-panel'
       }`}
@@ -237,7 +261,7 @@ export default function ExpandedPlayer() {
       </div>
 
       {/* Main Layout: Large Apple Music Player Hero + Queue/Lyrics/Related Panel */}
-      <div className="expanded-body">
+      <div className="expanded-body" ref={bodyRef}>
         {/* Artwork & Player Hero */}
         <div className="artwork-panel" onClick={!isPlayerFocusMobile ? () => setExpandedTab('player') : undefined}>
           <div className={`album-art-card ${isPlaying ? 'playing-art spinning-glow' : 'paused-art'}`}>

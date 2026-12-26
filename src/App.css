@@ -1756,14 +1756,18 @@
 
 /* Synced Lyrics */
 .lyrics-scroller {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 20px 4px;
+  gap: 14px;
+  padding: 16px 8px;
   overflow-y: auto;
-  max-height: 520px;
+  overflow-x: hidden;
+  max-height: none;
   position: relative;
   scroll-behavior: smooth;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
 
@@ -1787,10 +1791,9 @@
 .lyric-line.active-lyric,
 .lyric-line.active {
   color: var(--flipkart-yellow) !important;
-  font-size: 26px !important;
+  font-size: 24px !important;
   font-weight: 800 !important;
-  transform: scale(1.03);
-  text-shadow: 0 0 20px rgba(255, 159, 0, 0.5);
+  text-shadow: 0 0 18px rgba(255, 159, 0, 0.45);
   background: rgba(255, 159, 0, 0.08);
 }
 
@@ -6062,13 +6065,15 @@
   }
 
   .mobile-focus-player .expanded-body {
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    height: auto !important;
     display: flex !important;
     flex-direction: column !important;
     justify-content: flex-start !important;
     padding: 10px 20px calc(16px + env(safe-area-inset-bottom, 0px)) 20px !important;
     gap: 12px !important;
     overflow-y: auto !important;
-    height: 100% !important;
   }
 
   .mobile-focus-player .artwork-panel {
@@ -6168,12 +6173,14 @@
 
   /* Focus Mode 2: Up Next / Lyrics / Related Fullscreen with Compact Mini Player Header */
   .mobile-focus-panel .expanded-body {
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    height: auto !important;
     display: flex !important;
     flex-direction: column !important;
     padding: 10px 14px calc(14px + env(safe-area-inset-bottom, 0px)) 14px !important;
     gap: 12px !important;
     overflow: hidden !important;
-    height: 100% !important;
   }
 
   .mobile-focus-panel .artwork-panel {
@@ -6254,9 +6261,12 @@
   }
 
   .mobile-focus-panel .lyrics-scroller {
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
     padding: 12px 6px !important;
     max-height: none !important;
     overflow-y: auto !important;
+    overscroll-behavior: contain !important;
   }
 
   .lyric-line {
