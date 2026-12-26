@@ -42,6 +42,7 @@ export default function PlayerBar() {
     sleepTimer,
     likedTrackIds,
     isExpandedPlayerOpen,
+    expandedTab,
 
     togglePlay,
     handleNextTrack,
@@ -417,8 +418,9 @@ export default function PlayerBar() {
           </div>
 
           <button
+            type="button"
             className="aux-btn expand-btn"
-            onClick={() => setIsExpandedPlayerOpen(!isExpandedPlayerOpen)}
+            onClick={openPlayerSheet}
             title="Full Screen / Expanded Player (F)"
           >
             <ChevronUp size={22} className={`chevron-icon ${isExpandedPlayerOpen ? 'rotated' : ''}`} />
