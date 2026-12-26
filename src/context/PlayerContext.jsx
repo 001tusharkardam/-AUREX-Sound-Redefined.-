@@ -78,11 +78,7 @@ function addToBoundedSet(setRef, value, limit) {
 export function PlayerProvider({ children }) {
   const isNative = useMemo(() => isNativeAndroidAudio(), []);
   // Maintain a single shared HTML5 Audio instance on Web/PWA (idle on Native Android where ExoPlayer runs)
-  const audioRef = useRef(typeof Audio !== 'undefined' ? (() => {
-    const el = new Audio();
-    el.crossOrigin = 'anonymous';
-    return el;
-  })() : null);
+  const audioRef = useRef(typeof Audio !== 'undefined' ? new Audio() : null);
 
   const initialSession = useMemo(() => {
     const saved = readJsonStorage(STORAGE_KEYS.LAST_SESSION, null);
@@ -297,7 +293,18 @@ export function PlayerProvider({ children }) {
       const AudioCtx = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
       if (!AudioCtx) return;
       try {
-        audio.crossOrigin = 'anonymous';
+        // Ensure CORS attribute is bound cleanly if DSP requires WebAudio capture
+        if (audio.crossOrigin !== 'anonymous') {
+          const curSrc = audio.src;
+          const wasPlaying = !audio.paused;
+          const curTime = audio.currentTime || 0;
+          audio.crossOrigin = 'anonymous';
+          if (curSrc && curSrc !== 'about:blank') {
+            pendingResumeTimeRef.current = curTime;
+            audio.src = curSrc;
+            if (wasPlaying) audio.play().catch(() => {});
+          }
+        }
         const ctx = new AudioCtx();
         const source = ctx.createMediaElementSource(audio);
         const filters = EQ_BAND_FREQUENCIES.map((band) => {
@@ -695,7 +702,11 @@ export function PlayerProvider({ children }) {
 
     const audio = audioRef.current;
     if (!audio) return;
-    audio.crossOrigin = 'anonymous';
+    if (isDspModified(audioFxRef.current) || webAudioGraphRef.current) {
+      audio.crossOrigin = 'anonymous';
+    } else {
+      audio.removeAttribute('crossorigin');
+    }
     audio.preload = 'auto';
     if (initialSession?.track) {
       const resolvedInitialTrack = applyQualityToTrack(initialSession.track, audioQualityRef.current);
@@ -859,7 +870,11 @@ export function PlayerProvider({ children }) {
       }
     } else {
       webFallbackUriRef.current = null;
-      audio.crossOrigin = 'anonymous';
+      if (isDspModified(audioFxRef.current) || webAudioGraphRef.current) {
+        audio.crossOrigin = 'anonymous';
+      } else {
+        audio.removeAttribute('crossorigin');
+      }
       audio.preload = 'auto';
       audio.src = src;
       audio.playbackRate = playbackRateRef.current;
@@ -1270,7 +1285,11 @@ export function PlayerProvider({ children }) {
     if (!audio) return;
     syncMediaSessionMetadata(track, 'playing');
 
-    audio.crossOrigin = 'anonymous';
+    if (isDspModified(audioFxRef.current) || webAudioGraphRef.current) {
+      audio.crossOrigin = 'anonymous';
+    } else {
+      audio.removeAttribute('crossorigin');
+    }
     if (!audio.src || audio.src === '' || audio.src === 'about:blank') {
       audio.src = resolveStreamUrlByQuality(track.audioUrl || LOCAL_CATALOG[0].audioUrl, audioQualityRef.current, track.maxBitrate || '320kbps');
     }
@@ -2168,7 +2187,11 @@ export function PlayerProvider({ children }) {
       } else if (audioRef.current) {
         const audio = audioRef.current;
         pendingResumeTimeRef.current = Math.max(0, posSec || 0);
-        audio.crossOrigin = 'anonymous';
+        if (isDspModified(audioFxRef.current) || webAudioGraphRef.current) {
+          audio.crossOrigin = 'anonymous';
+        } else {
+          audio.removeAttribute('crossorigin');
+        }
         audio.src = updatedTrack.audioUrl;
         audio.playbackRate = playbackRateRef.current;
         if (wasPlaying) {

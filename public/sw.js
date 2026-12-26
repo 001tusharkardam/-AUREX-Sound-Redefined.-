@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aurex-music-v5';
+const CACHE_NAME = 'aurex-music-v6';
 const IMAGE_CACHE = 'aurex-art-v1';
 const AUDIO_CACHE = 'aurex-audio-v1';
 const MAX_AUDIO_CACHE = 12;
@@ -36,12 +36,18 @@ async function serveAudioWithRange(request, cachedResponse) {
   const total = blob.size;
   const contentType = cachedResponse.headers.get('Content-Type') || 'audio/mp4';
   const rangeHeader = request.headers.get('range');
+  const corsHeaders = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+    'Cross-Origin-Resource-Policy': 'cross-origin'
+  };
 
   if (!rangeHeader) {
     return new Response(blob, {
       status: 200,
       statusText: 'OK',
       headers: {
+        ...corsHeaders,
         'Content-Type': contentType,
         'Content-Length': String(total),
         'Accept-Ranges': 'bytes'
@@ -51,7 +57,10 @@ async function serveAudioWithRange(request, cachedResponse) {
 
   const match = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
   if (!match) {
-    return new Response(blob, { status: 200, headers: { 'Content-Type': contentType, 'Accept-Ranges': 'bytes' } });
+    return new Response(blob, {
+      status: 200,
+      headers: { ...corsHeaders, 'Content-Type': contentType, 'Accept-Ranges': 'bytes' }
+    });
   }
 
   const start = Number(match[1]);
@@ -61,7 +70,7 @@ async function serveAudioWithRange(request, cachedResponse) {
     return new Response(null, {
       status: 416,
       statusText: 'Range Not Satisfiable',
-      headers: { 'Content-Range': `bytes */${total}` }
+      headers: { ...corsHeaders, 'Content-Range': `bytes */${total}` }
     });
   }
 
@@ -70,6 +79,7 @@ async function serveAudioWithRange(request, cachedResponse) {
     status: 206,
     statusText: 'Partial Content',
     headers: {
+      ...corsHeaders,
       'Content-Type': contentType,
       'Content-Range': `bytes ${start}-${end}/${total}`,
       'Content-Length': String(sliced.size),
