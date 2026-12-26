@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Play, Pause, Heart, MoreVertical, Plus, ListPlus, Share2, Radio, FolderPlus } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 
-const FALLBACK_ART = 'https://c.saavncdn.com/423/Arijit-Singh-All-Time-Best-Hindi-Hit-Love-Songs-Collection-Hindi-2026-20261008160834-500x500.jpg';
+const FALLBACK_ART = '/aurex-logo.png';
 
 export default function SongList({ songs, title = "Songs", keepQueue = false, queueLabel = null }) {
   const {

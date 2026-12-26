@@ -2,7 +2,7 @@ import CryptoJS from 'crypto-js';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { LOCAL_CATALOG, NEW_ALBUM_RELEASES } from './localCatalog.js';
 
-const DEFAULT_ARTWORK = 'https://c.saavncdn.com/423/Arijit-Singh-All-Time-Best-Hindi-Hit-Love-Songs-Collection-Hindi-2026-20261008160834-500x500.jpg';
+const DEFAULT_ARTWORK = '/aurex-logo.png';
 
 export function formatDuration(ms) {
   if (!ms || isNaN(ms)) return '3:30';

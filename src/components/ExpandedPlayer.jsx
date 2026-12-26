@@ -5,34 +5,29 @@ import {
   Pause,
   SkipBack,
   SkipForward,
-  RotateCcw,
-  RotateCw,
   Heart,
   Music2,
-  Film,
-  ExternalLink,
   Sparkles,
   Shuffle,
   Repeat,
   Repeat1,
-  Radio,
   TrendingUp,
   UserCheck,
   Plus,
-  RefreshCw,
   X,
   Info,
-  SlidersHorizontal
+  SlidersHorizontal,
+  ListMusic,
+  FileText
 } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 import { getTrackQualityDisplay } from '../services/musicApi';
 import { fetchSynchronizedLyrics } from '../services/lyricsService';
 
-const FALLBACK_ART = 'https://c.saavncdn.com/423/Arijit-Singh-All-Time-Best-Hindi-Hit-Love-Songs-Collection-Hindi-2026-20261008160834-500x500.jpg';
+const FALLBACK_ART = '/aurex-logo.png';
 
 export default function ExpandedPlayer() {
   const {
-    audioRef,
     currentTrack,
     isPlaying,
     isBuffering,
@@ -46,29 +41,20 @@ export default function ExpandedPlayer() {
     repeatMode,
     isExpandedPlayerOpen,
     expandedTab,
-    playerMediaMode,
     audioQuality,
     audioFx,
     relatedData,
-    isAutoplay,
 
     togglePlay,
-    pausePlayback,
     playTrack,
-    startRadio,
-    refreshRelatedQueue,
     handleNextTrack,
     handlePrevTrack,
     seekTo,
-    seekForward10,
-    seekBackward10,
     toggleLike,
     addToQueue,
     removeFromQueue,
-    setIsAutoplay,
     setIsShuffle,
     setRepeatMode,
-    setPlayerMediaMode,
     setIsExpandedPlayerOpen,
     setIsAudioStudioOpen,
     setExpandedTab,
@@ -87,7 +73,7 @@ export default function ExpandedPlayer() {
   const [liveLyrics, setLiveLyrics] = useState([]);
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
 
-  // Studio Synchronized Lyrics Fetcher (keyed purely by track identity so metadata updates don't flash-reload)
+  // Synchronized Lyrics Fetcher keyed strictly by current track
   useEffect(() => {
     if (!currentTrack) return;
     const controller = new AbortController();
@@ -105,7 +91,7 @@ export default function ExpandedPlayer() {
           setLiveLyrics(lyrics || []);
         }
       } catch {
-        // fallback already returned inside service
+        // fallback handled inside service
       } finally {
         if (!controller.signal.aborted) {
           setIsLoadingLyrics(false);
@@ -114,60 +100,46 @@ export default function ExpandedPlayer() {
     };
 
     loadLyrics();
-
-    return () => {
-      controller.abort();
-    };
+    return () => controller.abort();
   }, [currentTrack]);
 
-  // Compute active lyric line with 150ms anticipation offset for tight vocal sync
+  // Active lyric line with 150ms vocal anticipation
   const activeLyricIndex = useMemo(() => {
     if (!liveLyrics || liveLyrics.length === 0) return -1;
-    let idx = -1;
-    const vocalTime = currentTime + 0.15;
+    const syncTime = currentTime + 0.15;
+    let activeIdx = -1;
     for (let i = 0; i < liveLyrics.length; i++) {
-      if (vocalTime >= liveLyrics[i].time) {
-        idx = i;
+      if (syncTime >= liveLyrics[i].time) {
+        activeIdx = i;
       } else {
         break;
       }
     }
-    return idx;
-  }, [liveLyrics, currentTime]);
+    return activeIdx;
+  }, [currentTime, liveLyrics]);
 
-  const handleManualScroll = () => {
-    isUserScrollingRef.current = true;
-    if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
-    scrollTimeoutRef.current = setTimeout(() => {
-      isUserScrollingRef.current = false;
-    }, 2500);
-  };
-
-  // Auto-scroll INSIDE the lyrics container smoothly when active line advances or lyrics panel opens
   useEffect(() => {
-    if (isUserScrollingRef.current || !isExpandedPlayerOpen || expandedTab !== 'lyrics') return;
-    const scroller = lyricsScrollerRef.current;
-    const activeEl = activeLyricRef.current;
-    if (activeLyricIndex >= 0 && scroller && activeEl) {
-      const scrollerRect = scroller.getBoundingClientRect();
-      const activeRect = activeEl.getBoundingClientRect();
-      const targetTop =
-        scroller.scrollTop +
-        (activeRect.top - scrollerRect.top) -
-        scroller.clientHeight / 2 +
-        activeRect.height / 2;
-      scroller.scrollTo({
-        top: Math.max(0, targetTop),
-        behavior: 'smooth'
+    if (expandedTab === 'lyrics' && activeLyricRef.current && !isUserScrollingRef.current) {
+      activeLyricRef.current.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center'
       });
     }
-  }, [activeLyricIndex, expandedTab, isExpandedPlayerOpen, liveLyrics]);
+  }, [activeLyricIndex, expandedTab]);
 
   useEffect(() => {
     return () => {
       if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
     };
   }, []);
+
+  const handleManualScroll = () => {
+    isUserScrollingRef.current = true;
+    if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
+    scrollTimeoutRef.current = setTimeout(() => {
+      isUserScrollingRef.current = false;
+    }, 3500);
+  };
 
   const [isDragging, setIsDragging] = useState(false);
   const [dragTime, setDragTime] = useState(0);
@@ -186,38 +158,30 @@ export default function ExpandedPlayer() {
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
-  const searchQuery = encodeURIComponent(`${currentTrack.title} ${currentTrack.artist} official video`);
-  const ytVideoEmbedUrl = `https://www.youtube.com/embed?listType=search&list=${searchQuery}&autoplay=1`;
-  const ytSearchUrl = `https://www.youtube.com/results?search_query=${searchQuery}`;
-  const qualityDisplay = getTrackQualityDisplay(currentTrack, audioQuality);
-  const dspActive = Boolean(audioFx?.eqEnabled || audioFx?.loudnessNorm);
-
-  const handleModeChange = (mode) => {
-    setPlayerMediaMode(mode);
-    if (mode === 'video' && isPlaying) {
-      if (pausePlayback) {
-        pausePlayback();
-      } else if (audioRef.current) {
-        audioRef.current.pause();
-      }
-    }
-  };
-
   const toggleRepeat = () => {
     if (repeatMode === 'off') setRepeatMode('all');
     else if (repeatMode === 'all') setRepeatMode('one');
     else setRepeatMode('off');
   };
 
+  const qualityDisplay = getTrackQualityDisplay(currentTrack, audioQuality);
+  const dspActive = Boolean(audioFx?.eqEnabled || audioFx?.loudnessNorm);
+  const isPlayerFocusMobile = expandedTab === 'player';
+  const desktopPanelTab = expandedTab === 'player' ? 'upNext' : expandedTab;
+
   return (
-    <div className="expanded-player-overlay glass-panel">
-      {/* Background Ambient Glow */}
+    <div
+      className={`expanded-player-overlay glass-panel ${
+        isPlayerFocusMobile ? 'mobile-focus-player' : 'mobile-focus-panel'
+      }`}
+    >
+      {/* Dynamic Ambient Artwork Backdrop */}
       <div
         className="ambient-bg"
         style={{ backgroundImage: `url(${currentTrack.artwork || FALLBACK_ART})` }}
       />
 
-      {/* Header with YT Music Song / Video Switcher */}
+      {/* Clean Apple Music Style Top Bar (No Video Switcher, No Clutter) */}
       <div className="expanded-header">
         <button
           className="close-expanded-btn"
@@ -227,27 +191,15 @@ export default function ExpandedPlayer() {
           <ChevronDown size={28} />
         </button>
 
-        {/* Song vs Video Toggle Pills */}
-        <div className="media-mode-toggle">
-          <button
-            className={`media-toggle-btn ${playerMediaMode === 'song' ? 'active' : ''}`}
-            onClick={() => handleModeChange('song')}
-          >
-            <Music2 size={16} />
-            <span>Song</span>
-          </button>
-          <button
-            className={`media-toggle-btn ${playerMediaMode === 'video' ? 'active' : ''}`}
-            onClick={() => handleModeChange('video')}
-          >
-            <Film size={16} />
-            <span>Video</span>
-          </button>
-        </div>
-
         <div className="tab-switcher">
           <button
-            className={`tab-btn ${expandedTab === 'upNext' ? 'active' : ''}`}
+            className={`tab-btn mobile-only-tab ${expandedTab === 'player' ? 'active' : ''}`}
+            onClick={() => setExpandedTab('player')}
+          >
+            PLAYING
+          </button>
+          <button
+            className={`tab-btn ${desktopPanelTab === 'upNext' && expandedTab !== 'player' ? 'active' : ''} ${expandedTab === 'player' ? 'desktop-default-tab' : ''}`}
             onClick={() => setExpandedTab('upNext')}
           >
             UP NEXT
@@ -266,88 +218,60 @@ export default function ExpandedPlayer() {
           </button>
         </div>
 
-        <button
-          className={`header-like-btn ${isLiked ? 'liked' : ''}`}
-          onClick={() => toggleLike(currentTrack)}
-        >
-          <Heart size={22} fill={isLiked ? '#ff4757' : 'none'} color={isLiked ? '#ff4757' : 'currentColor'} />
-        </button>
+        <div className="expanded-header-right">
+          <button
+            className={`header-eq-btn ${dspActive ? 'eq-on' : ''}`}
+            onClick={() => setIsAudioStudioOpen(true)}
+            title="Audio Quality & Equalizer"
+          >
+            <SlidersHorizontal size={18} />
+          </button>
+          <button
+            className={`header-like-btn ${isLiked ? 'liked' : ''}`}
+            onClick={() => toggleLike(currentTrack)}
+            title={isLiked ? 'Unlike' : 'Like'}
+          >
+            <Heart size={22} fill={isLiked ? '#ff4757' : 'none'} color={isLiked ? '#ff4757' : 'currentColor'} />
+          </button>
+        </div>
       </div>
 
-      {/* Main Grid: Left Artwork or Video / Right Tab Content */}
+      {/* Main Layout: Large Apple Music Player Hero + Queue/Lyrics/Related Panel */}
       <div className="expanded-body">
-        {/* Left Side: Artwork OR Full Video */}
-        <div className="artwork-panel">
-          {playerMediaMode === 'video' ? (
-            <div className="full-video-frame-container">
-              <iframe
-                title="Full Song Video"
-                src={ytVideoEmbedUrl}
-                className="full-video-iframe"
-                allow="autoplay; encrypted-media; picture-in-picture"
-                allowFullScreen
-              />
-              <div className="video-fallback-bar">
-                <a
-                  href={ytSearchUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="yt-open-btn"
-                >
-                  <ExternalLink size={14} />
-                  <span>Open Official Video on YouTube</span>
-                </a>
-              </div>
-            </div>
-          ) : (
-            <div className={`album-art-card ${isPlaying ? 'spinning-glow' : ''}`}>
-              <img
-                src={currentTrack.artwork || FALLBACK_ART}
-                onError={(e) => { e.currentTarget.src = FALLBACK_ART; }}
-                alt={currentTrack.title}
-                className="expanded-artwork"
-              />
-            </div>
-          )}
-
-          <div className="track-expanded-meta">
-            <button
-              type="button"
-              className="quality-pill-banner"
-              onClick={() => setIsAudioStudioOpen(true)}
-              title="Open Audio Quality & Equalizer"
-            >
-              <Sparkles size={12} />
-              <span>{qualityDisplay.bannerLabel}</span>
-            </button>
-            <h1 className="expanded-title">{currentTrack.title}</h1>
-            <h3 className="expanded-artist">{currentTrack.artist}</h3>
-            <span className="expanded-album">{currentTrack.album} • {currentTrack.releaseYear}</span>
-
-            <div className="expanded-quick-actions">
-              <button
-                className="yt-radio-btn"
-                onClick={() => startRadio(currentTrack)}
-                title="Start Fresh Related Song Radio"
-              >
-                <Radio size={15} />
-                <span>Start Related Radio</span>
-              </button>
-              <button
-                className={`yt-radio-btn ${dspActive ? 'audio-studio-active-btn' : ''}`}
-                onClick={() => setIsAudioStudioOpen(true)}
-                title="Streaming Bitrate, Equalizer & Loudness"
-              >
-                <SlidersHorizontal size={15} />
-                <span>{qualityDisplay.shortLabel}{dspActive ? ' • EQ' : ''}</span>
-              </button>
-            </div>
+        {/* Artwork & Player Hero */}
+        <div className="artwork-panel" onClick={!isPlayerFocusMobile ? () => setExpandedTab('player') : undefined}>
+          <div className={`album-art-card ${isPlaying ? 'playing-art spinning-glow' : 'paused-art'}`}>
+            <img
+              src={currentTrack.artwork || FALLBACK_ART}
+              onError={(e) => { e.currentTarget.src = FALLBACK_ART; }}
+              alt={currentTrack.title}
+              className="expanded-artwork"
+            />
           </div>
 
-          {/* Expanded Player Integrated Transport Controls */}
+          <div className="track-expanded-meta">
+            <div className="meta-main-text">
+              <h1 className="expanded-title">{currentTrack.title}</h1>
+              <h3 className="expanded-artist">{currentTrack.artist}</h3>
+            </div>
+            {!isPlayerFocusMobile && (
+              <button
+                type="button"
+                className="mobile-mini-play-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  togglePlay();
+                }}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
+              >
+                {isPlaying ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" className="play-icon-offset" />}
+              </button>
+            )}
+          </div>
+
+          {/* Spacious Apple-Music Style Seek Bar + 5-Button Transport */}
           <div className="expanded-transport">
             <div className="expanded-seek-row">
-              <span className="seek-timestamp">{formatSecs(displayTime)}</span>
               <input
                 type="range"
                 min={0}
@@ -373,10 +297,21 @@ export default function ExpandedPlayer() {
                 }}
                 className="seek-slider expanded-slider"
                 style={{
-                  background: `linear-gradient(to right, #ff9f00 0%, #ff9f00 ${progressPercent}%, #333 ${progressPercent}%, #333 100%)`
+                  background: `linear-gradient(to right, #ffffff 0%, #ffffff ${progressPercent}%, rgba(255,255,255,0.22) ${progressPercent}%, rgba(255,255,255,0.22) 100%)`
                 }}
               />
-              <span className="seek-timestamp">{formatSecs(safeDuration)}</span>
+              <div className="seek-timestamps-pair">
+                <span className="seek-timestamp">{formatSecs(displayTime)}</span>
+                <button
+                  type="button"
+                  className="subtle-quality-link"
+                  onClick={() => setIsAudioStudioOpen(true)}
+                  title="Audio Quality & EQ"
+                >
+                  {qualityDisplay.shortLabel}
+                </button>
+                <span className="seek-timestamp">{formatSecs(safeDuration)}</span>
+              </div>
             </div>
 
             <div className="expanded-btn-row">
@@ -385,31 +320,23 @@ export default function ExpandedPlayer() {
                 onClick={() => setIsShuffle(!isShuffle)}
                 title="Shuffle"
               >
-                <Shuffle size={18} />
-              </button>
-
-              <button className="ctrl-btn" onClick={seekBackward10} title="Rewind 10s">
-                <RotateCcw size={18} />
+                <Shuffle size={20} />
               </button>
 
               <button className="ctrl-btn" onClick={handlePrevTrack} title="Previous">
-                <SkipBack size={24} fill="currentColor" />
+                <SkipBack size={30} fill="currentColor" />
               </button>
 
               <button
-                className={`play-pause-main glow-yellow ${isBuffering ? 'buffering-pulse' : ''}`}
+                className={`play-pause-main expanded-play-btn ${isBuffering ? 'buffering-pulse' : ''}`}
                 onClick={togglePlay}
                 title={isPlaying ? 'Pause' : 'Play'}
               >
-                {isPlaying ? <Pause size={28} fill="currentColor" /> : <Play size={28} fill="currentColor" className="play-icon-offset" />}
+                {isPlaying ? <Pause size={32} fill="currentColor" /> : <Play size={32} fill="currentColor" className="play-icon-offset" />}
               </button>
 
               <button className="ctrl-btn" onClick={() => handleNextTrack()} title="Next">
-                <SkipForward size={24} fill="currentColor" />
-              </button>
-
-              <button className="ctrl-btn" onClick={seekForward10} title="Forward 10s">
-                <RotateCw size={18} />
+                <SkipForward size={30} fill="currentColor" />
               </button>
 
               <button
@@ -417,42 +344,52 @@ export default function ExpandedPlayer() {
                 onClick={toggleRepeat}
                 title={`Repeat: ${repeatMode}`}
               >
-                {repeatMode === 'one' ? <Repeat1 size={18} /> : <Repeat size={18} />}
+                {repeatMode === 'one' ? <Repeat1 size={20} /> : <Repeat size={20} />}
+              </button>
+            </div>
+
+            {/* Clean Apple Music Bottom Action Row */}
+            <div className="expanded-dock-actions">
+              <button
+                type="button"
+                className="dock-action-btn"
+                onClick={() => setExpandedTab('lyrics')}
+                title="Lyrics"
+              >
+                <FileText size={18} />
+                <span>Lyrics</span>
+              </button>
+              <button
+                type="button"
+                className={`dock-action-btn ${dspActive ? 'active' : ''}`}
+                onClick={() => setIsAudioStudioOpen(true)}
+                title="Audio Quality & Equalizer"
+              >
+                <SlidersHorizontal size={18} />
+                <span>Studio EQ</span>
+              </button>
+              <button
+                type="button"
+                className="dock-action-btn"
+                onClick={() => setExpandedTab('upNext')}
+                title="Up Next Queue"
+              >
+                <ListMusic size={18} />
+                <span>Up Next</span>
               </button>
             </div>
           </div>
         </div>
 
-        {/* Right Side: Tab View */}
+        {/* Right Side / Secondary View: Up Next, Lyrics, Related */}
         <div className="tab-content-panel">
-          {/* UP NEXT Queue with Smart Related Autoplay */}
-          {expandedTab === 'upNext' && (
+          {/* UP NEXT Queue (Clean Header without Autoplay Switch or Refresh clutter) */}
+          {desktopPanelTab === 'upNext' && (
             <div className="up-next-container">
               <div className="queue-header">
                 <div className="queue-title-wrap">
-                  <h3>Playing from {queueSource}</h3>
-                  <span className="queue-count">{queue.length} Related Tracks • Zero Repeat</span>
-                </div>
-
-                <div className="queue-controls-right">
-                  <button
-                    className="queue-refresh-btn"
-                    onClick={refreshRelatedQueue}
-                    title="Load fresh related songs"
-                  >
-                    <RefreshCw size={14} />
-                  </button>
-
-                  <div className="autoplay-toggle-wrap">
-                    <span className="autoplay-label">Autoplay</span>
-                    <button
-                      className={`autoplay-switch ${isAutoplay ? 'on' : 'off'}`}
-                      onClick={() => setIsAutoplay(!isAutoplay)}
-                      title={isAutoplay ? 'Autoplay is on (Continuous Related Music)' : 'Autoplay is off'}
-                    >
-                      <span className="switch-thumb" />
-                    </button>
-                  </div>
+                  <h3>Playing Next</h3>
+                  <span className="queue-count">{queueSource} • {queue.length} songs</span>
                 </div>
               </div>
 
@@ -510,12 +447,11 @@ export default function ExpandedPlayer() {
             </div>
           )}
 
-          {/* Synced Lyrics with Smooth Scroll */}
-          {expandedTab === 'lyrics' && (
+          {/* Synced Lyrics */}
+          {desktopPanelTab === 'lyrics' && (
             <div className="lyrics-container">
               <div className="lyrics-header">
-                <h3>Synchronized Studio Lyrics</h3>
-                <span className="full-song-pill">VIP SYNCED</span>
+                <h3>Lyrics</h3>
               </div>
 
               {isLoadingLyrics ? (
@@ -526,7 +462,7 @@ export default function ExpandedPlayer() {
                     <div className="eq-bar" />
                     <div className="eq-bar" />
                   </div>
-                  <p>Matching synchronized studio lyrics for "{currentTrack.title}"...</p>
+                  <p>Loading lyrics for "{currentTrack.title}"...</p>
                 </div>
               ) : (
                 <div
@@ -556,7 +492,7 @@ export default function ExpandedPlayer() {
                   ) : (
                     <div className="no-lyrics">
                       <Music2 size={48} className="no-lyrics-icon" />
-                      <p>Instrumental track or lyrics currently unavailable</p>
+                      <p>Lyrics currently unavailable for this track</p>
                     </div>
                   )}
                 </div>
@@ -564,10 +500,9 @@ export default function ExpandedPlayer() {
             </div>
           )}
 
-          {/* YouTube Music Authentic RELATED Tab */}
-          {expandedTab === 'related' && (
+          {/* Related Tracks & Artists */}
+          {desktopPanelTab === 'related' && (
             <div className="yt-related-container">
-              {/* Section 1: You Might Also Like */}
               <div className="related-sub-section">
                 <div className="section-head">
                   <Sparkles size={18} className="sec-icon" />
@@ -607,7 +542,7 @@ export default function ExpandedPlayer() {
                           e.stopPropagation();
                           playTrack(track);
                         }}
-                        title="Play & Start Related Radio"
+                        title="Play"
                       >
                         <Play size={16} fill="currentColor" />
                       </button>
@@ -616,7 +551,6 @@ export default function ExpandedPlayer() {
                 </div>
               </div>
 
-              {/* Section 2: More From This Artist */}
               <div className="related-sub-section">
                 <div className="section-head">
                   <TrendingUp size={18} className="sec-icon" />
@@ -665,7 +599,6 @@ export default function ExpandedPlayer() {
                 </div>
               </div>
 
-              {/* Section 3: Similar Artists */}
               <div className="related-sub-section">
                 <div className="section-head">
                   <UserCheck size={18} className="sec-icon" />
@@ -695,7 +628,6 @@ export default function ExpandedPlayer() {
                 </div>
               </div>
 
-              {/* Section 4: About the Artist */}
               <div className="related-sub-section">
                 <div className="section-head">
                   <Info size={18} className="sec-icon" />
@@ -704,10 +636,10 @@ export default function ExpandedPlayer() {
                 <div className="artist-bio-card glass-panel">
                   <p className="bio-text">
                     {relatedData.artistBio ||
-                      `${currentTrack.artist} is a leading music phenomenon on AUREX. Stream full-length original tracks, albums, and signature radio mixes.`}
+                      `${currentTrack.artist} on AUREX.`}
                   </p>
                   <div className="bio-footer">
-                    <span className="bio-stat">Verified Artist</span>
+                    <span className="bio-stat">Artist</span>
                     <button
                       className="bio-view-btn"
                       onClick={() => {

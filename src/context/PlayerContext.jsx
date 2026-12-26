@@ -130,9 +130,6 @@ export function PlayerProvider({ children }) {
   const [sleepTimer, setSleepTimer] = useState(null);
   const sleepTimerIntervalRef = useRef(null);
   const lastSleepMinsRef = useRef(null);
-
-  // Media mode ('song' | 'video')
-  const [playerMediaMode, setPlayerMediaMode] = useState('song');
   const [isFullSongEngine] = useState(true);
 
   // Restore exact queue & position without resetting playlists on activity/tab recreation
@@ -199,7 +196,9 @@ export function PlayerProvider({ children }) {
 
   // UI Views & Toast
   const [isExpandedPlayerOpen, setIsExpandedPlayerOpen] = useState(false);
-  const [expandedTab, setExpandedTab] = useState('upNext');
+  const [expandedTab, setExpandedTab] = useState(() =>
+    typeof window !== 'undefined' && window.innerWidth <= 768 ? 'player' : 'upNext'
+  );
   const [toastMessage, setToastMessage] = useState(null);
   const toastTimeoutRef = useRef(null);
 
@@ -738,7 +737,6 @@ export function PlayerProvider({ children }) {
       isSwitchingTrackRef.current = false;
     }, 5000);
 
-    setPlayerMediaMode('song');
     pendingResumeTimeRef.current = null;
     setCurrentTime(0);
     currentTimeRef.current = 0;
@@ -1262,7 +1260,6 @@ export function PlayerProvider({ children }) {
     if (!track) return;
 
     consecutiveErrorCountRef.current = 0;
-    setPlayerMediaMode('song');
 
     if (isNative) {
       AurexAudio.play().catch(() => {});
@@ -2215,7 +2212,6 @@ export function PlayerProvider({ children }) {
     audioFx,
     isAudioStudioOpen,
     sleepTimer,
-    playerMediaMode,
     isFullSongEngine,
     queue,
     queueSource,
@@ -2268,7 +2264,6 @@ export function PlayerProvider({ children }) {
     showToast,
     setIsShuffle,
     setRepeatMode,
-    setPlayerMediaMode,
     setIsExpandedPlayerOpen,
     setExpandedTab,
     handleSearch,
@@ -2307,7 +2302,6 @@ export function PlayerProvider({ children }) {
     pausePlayback,
     resumePlayback,
     playbackRate,
-    playerMediaMode,
     queue,
     queueSource,
     refreshRelatedQueue,

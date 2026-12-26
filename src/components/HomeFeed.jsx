@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import {
   Play,
   Pause,
@@ -10,38 +10,107 @@ import {
   ChevronLeft,
   ChevronRight,
   Heart,
-  Headphones
+  Search
 } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
-import { REAL_ARTIST_PORTRAITS } from '../services/musicApi';
+import {
+  fetchRelatedMusic,
+  getInstantRelatedTracks,
+  deduplicateTracks,
+  extractDedupKeys,
+  getPrimaryArtist
+} from '../services/musicApi';
 import {
   LOCAL_CATALOG,
   TRENDING_HITS,
   BOLLYWOOD_SPECIAL,
-  TOP_CHARTS_INDIA,
-  DAILY_MIXES,
-  CURATED_PLAYLISTS
+  TOP_CHARTS_INDIA
 } from '../services/localCatalog';
 
-const FALLBACK_ART = 'https://c.saavncdn.com/423/Arijit-Singh-All-Time-Best-Hindi-Hit-Love-Songs-Collection-Hindi-2026-20261008160834-500x500.jpg';
+const FALLBACK_ART = '/aurex-logo.png';
 
-export default function HomeFeed({ onOpenPlaylist }) {
+export default function HomeFeed() {
   const {
     currentTrack,
     isPlaying,
     playTrack,
     togglePlay,
     handleSearch,
-    startRadio,
     history,
     likedTrackIds,
     toggleLike,
-    queueSource
+    relatedData
   } = usePlayer();
 
   const [activeMood, setActiveMood] = useState('All');
-  const [featuredIndex, setFeaturedIndex] = useState(0);
+  const [fetchedFeed, setFetchedFeed] = useState({
+    seedId: null,
+    moreFromArtist: [],
+    youMightLike: [],
+    similarArtists: []
+  });
   const carouselRef = useRef(null);
+
+  // Drive Home dynamically from whatever song the user is listening to or last played
+  const seedTrack = useMemo(() => {
+    if (currentTrack && currentTrack.title) return currentTrack;
+    if (Array.isArray(history) && history.length > 0) return history[0];
+    return null;
+  }, [currentTrack, history]);
+
+  // Fetch personalized YouTube-Music style related tracks anchored to the user's seedTrack
+  useEffect(() => {
+    if (!seedTrack) return;
+    if (
+      currentTrack?.id === seedTrack.id &&
+      (relatedData?.youMightLike?.length || relatedData?.moreFromArtist?.length)
+    ) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const exclude = new Set(extractDedupKeys(seedTrack));
+
+    fetchRelatedMusic(seedTrack, exclude, { signal: controller.signal })
+      .then((res) => {
+        if (controller.signal.aborted || !res) return;
+        setFetchedFeed({
+          seedId: seedTrack.id,
+          moreFromArtist: res.moreFromArtist || [],
+          youMightLike: res.youMightLike || [],
+          similarArtists: res.similarArtists || []
+        });
+      })
+      .catch(() => {});
+
+    return () => controller.abort();
+  }, [seedTrack, currentTrack?.id, relatedData]);
+
+  const personalizedFeed = useMemo(() => {
+    if (!seedTrack) {
+      return { moreFromArtist: [], youMightLike: [], similarArtists: [] };
+    }
+    if (
+      currentTrack?.id === seedTrack.id &&
+      (relatedData?.youMightLike?.length || relatedData?.moreFromArtist?.length)
+    ) {
+      return {
+        moreFromArtist: relatedData.moreFromArtist || [],
+        youMightLike: relatedData.youMightLike || [],
+        similarArtists: relatedData.similarArtists || []
+      };
+    }
+    if (fetchedFeed.seedId === seedTrack.id) {
+      return fetchedFeed;
+    }
+    const exclude = new Set(extractDedupKeys(seedTrack));
+    const instant = getInstantRelatedTracks(seedTrack, exclude);
+    return {
+      moreFromArtist: instant.slice(0, 6),
+      youMightLike: instant,
+      similarArtists: []
+    };
+  }, [seedTrack, currentTrack?.id, relatedData, fetchedFeed]);
 
   const getGreeting = () => {
     const hour = new Date().getHours();
@@ -51,19 +120,26 @@ export default function HomeFeed({ onOpenPlaylist }) {
   };
 
   const moodChips = [
-    { label: '✨ Recently Played', mood: 'All' },
-    { label: '🔥 Trending Hits', mood: 'Trending' },
-    { label: '💖 Bollywood Romance', mood: 'Romance' },
-    { label: '⚡ Punjabi Pop', mood: 'Punjabi' },
-    { label: '🌙 Chill & Soul', mood: 'Chill' },
-    { label: '🎧 Global Synth & Pop', mood: 'Global' }
+    { label: '✨ For You', mood: 'All' },
+    { label: '🔥 Trending', mood: 'Trending' },
+    { label: '💖 Romance', mood: 'Romance' },
+    { label: '⚡ Punjabi', mood: 'Punjabi' },
+    { label: '🌙 Chill', mood: 'Chill' },
+    { label: '🎧 Global Pop', mood: 'Global' }
   ];
 
-  // For 'All' mode, strictly display ONLY the actual songs the user has played (zero pre-saved dummy songs!)
-  // For mood filter tabs, display live mood tracks for discovery
+  // Filter out pre-saved Arijit fallback dominance: 'All' adapts 100% from user's played tracks + related songs
   const quickPicksTracks = useMemo(() => {
     if (activeMood === 'All') {
-      return (history || []).slice(0, 6);
+      const played = (history || []).slice(0, 6);
+      if (played.length >= 6 || !seedTrack) return played;
+      const exclude = new Set();
+      played.forEach(t => extractDedupKeys(t).forEach(k => exclude.add(k)));
+      const relatedPool = deduplicateTracks(
+        [...(personalizedFeed.youMightLike || []), ...(personalizedFeed.moreFromArtist || [])],
+        exclude
+      );
+      return [...played, ...relatedPool].slice(0, 6);
     }
     if (activeMood === 'Trending') return TRENDING_HITS;
     if (activeMood === 'Romance') return BOLLYWOOD_SPECIAL;
@@ -71,94 +147,52 @@ export default function HomeFeed({ onOpenPlaylist }) {
       return LOCAL_CATALOG.filter(t => t.language === 'punjabi').slice(0, 6);
     }
     if (activeMood === 'Chill') {
-      return [
-        LOCAL_CATALOG[14],
-        LOCAL_CATALOG[5],
-        LOCAL_CATALOG[17],
-        LOCAL_CATALOG[18],
-        LOCAL_CATALOG[19],
-        LOCAL_CATALOG[7]
-      ].filter(Boolean);
+      return LOCAL_CATALOG.filter(t => (t.genre || '').toLowerCase().includes('chill') || (t.genre || '').toLowerCase().includes('soul')).slice(0, 6);
     }
     if (activeMood === 'Global') {
       return LOCAL_CATALOG.filter(t => t.language === 'english').slice(0, 6);
     }
     return (history || []).slice(0, 6);
-  }, [activeMood, history]);
+  }, [activeMood, history, seedTrack, personalizedFeed]);
 
-  const featuredSpotlights = [
-    {
-      track: LOCAL_CATALOG[0],
-      tagline: 'TRENDING #1 ON INDIAN CHARTS',
-      subtitle: 'Stream Kesariya & matching Bollywood melodies in 320kbps Studio Quality with Synced Lyrics',
-      badge: 'TOP 50 INDIA'
-    },
-    {
-      track: LOCAL_CATALOG[2],
-      tagline: 'VIRAL PUNJABI DANCE ANTHEM',
-      subtitle: 'Karan Aujla sets the dance floor on fire with Tauba Tauba',
-      badge: 'HOTTEST DANCE'
-    },
-    {
-      track: LOCAL_CATALOG[1],
-      tagline: 'RECORD-BREAKING GLOBAL HIT',
-      subtitle: 'Anirudh Ravichander & Arijit Singh join forces in Chaleya',
-      badge: 'BLOCKBUSTER'
-    }
-  ];
+  // Build "Inspired by What You Listen To" grid exclusively from user's played song taste
+  const inspiredTracks = useMemo(() => {
+    if (!seedTrack) return [];
+    const exclude = new Set(extractDedupKeys(seedTrack));
+    const combined = deduplicateTracks(
+      [...(personalizedFeed.youMightLike || []), ...(personalizedFeed.moreFromArtist || [])],
+      exclude
+    );
+    return combined.slice(0, 10);
+  }, [seedTrack, personalizedFeed]);
 
-  const activeSpotlight = featuredSpotlights[featuredIndex];
+  // Build clean artist row based on artists user actually listens to + similar voices
+  const listenerArtists = useMemo(() => {
+    if (!seedTrack) return [];
+    const seen = new Set();
+    const list = [];
 
-  const featuredArtists = [
-    {
-      name: 'Arijit Singh',
-      avatar: REAL_ARTIST_PORTRAITS['arijit singh'],
-      subscribers: '38M Listeners',
-      topSong: LOCAL_CATALOG[0]
-    },
-    {
-      name: 'Diljit Dosanjh',
-      avatar: REAL_ARTIST_PORTRAITS['diljit dosanjh'],
-      subscribers: '28M Listeners',
-      topSong: LOCAL_CATALOG[24] || LOCAL_CATALOG[15]
-    },
-    {
-      name: 'Karan Aujla',
-      avatar: REAL_ARTIST_PORTRAITS['karan aujla'],
-      subscribers: '24M Listeners',
-      topSong: LOCAL_CATALOG[2]
-    },
-    {
-      name: 'The Weeknd',
-      avatar: REAL_ARTIST_PORTRAITS['the weeknd'],
-      subscribers: '105M Listeners',
-      topSong: LOCAL_CATALOG[6]
-    },
-    {
-      name: 'AP Dhillon',
-      avatar: REAL_ARTIST_PORTRAITS['ap dhillon'],
-      subscribers: '19M Listeners',
-      topSong: LOCAL_CATALOG[23] || LOCAL_CATALOG[3]
-    },
-    {
-      name: 'Shreya Ghoshal',
-      avatar: REAL_ARTIST_PORTRAITS['shreya ghoshal'],
-      subscribers: '34M Listeners',
-      topSong: LOCAL_CATALOG[1]
-    },
-    {
-      name: 'Dua Lipa',
-      avatar: REAL_ARTIST_PORTRAITS['dua lipa'],
-      subscribers: '68M Listeners',
-      topSong: LOCAL_CATALOG[8]
-    },
-    {
-      name: 'Jasleen Royal',
-      avatar: REAL_ARTIST_PORTRAITS['jasleen royal'],
-      subscribers: '16M Listeners',
-      topSong: LOCAL_CATALOG[5]
-    }
-  ];
+    const pushArtist = (name, avatar, topSong = null, sub = 'Based on your taste') => {
+      if (!name) return;
+      const key = name.toLowerCase().trim();
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push({ name, avatar: avatar || FALLBACK_ART, topSong, sub });
+    };
+
+    const seedArtist = getPrimaryArtist(seedTrack);
+    pushArtist(seedArtist, seedTrack.artistImage || seedTrack.artwork, seedTrack, 'Your Recent Play');
+
+    (history || []).slice(0, 8).forEach((t) => {
+      pushArtist(getPrimaryArtist(t), t.artistImage || t.artwork, t, 'Recently Played');
+    });
+
+    (personalizedFeed.similarArtists || []).forEach((art) => {
+      pushArtist(art.name, art.avatar, null, art.listeners || 'Similar Artist');
+    });
+
+    return list.slice(0, 10);
+  }, [seedTrack, history, personalizedFeed]);
 
   const scrollCarousel = (direction) => {
     if (carouselRef.current) {
@@ -167,6 +201,9 @@ export default function HomeFeed({ onOpenPlaylist }) {
     }
   };
 
+  const quickDiscoveryTags = ['Punjabi Hits', 'Bollywood Romantic', 'Karan Aujla', 'Diljit Dosanjh', 'Global Pop', 'Lo-Fi Chill'];
+  const seedPrimaryArtist = seedTrack ? getPrimaryArtist(seedTrack) : '';
+
   return (
     <div className="home-feed-container">
       {/* Top Greeting Header */}
@@ -174,13 +211,13 @@ export default function HomeFeed({ onOpenPlaylist }) {
         <div className="greeting-text-wrap">
           <span className="greeting-pill">
             <Sparkles size={13} className="sparkle-gold" />
-            <span>AUREX • SOUND. REDEFINED.</span>
+            <span>A U R E X • SOUND. REDEFINED.</span>
           </span>
-          <h1 className="greeting-heading">{getGreeting()}, Music Lover</h1>
+          <h1 className="greeting-heading">{getGreeting()}</h1>
         </div>
       </div>
 
-      {/* Interactive Mood Filter Pills */}
+      {/* Mood Filter Chips */}
       <div className="mood-chips-bar">
         {moodChips.map((chip, idx) => (
           <button
@@ -193,8 +230,109 @@ export default function HomeFeed({ onOpenPlaylist }) {
         ))}
       </div>
 
-      {/* User's Real Listening Grid (Shows exact songs user played, or Mood Picks when filtered) */}
-      {quickPicksTracks.length > 0 ? (
+      {/* Personalized Dynamic Hero: Mirrors User's Own Active / Recent Track (Never pre-saved Arijit!) */}
+      {seedTrack ? (
+        <div className="hero-banner glass-panel">
+          <div
+            className="hero-ambient-glow"
+            style={{ backgroundImage: `url(${seedTrack.artwork || FALLBACK_ART})` }}
+          />
+          <div className="banner-content">
+            <div className="banner-badge-row">
+              <span className="banner-badge gold-badge">
+                <Radio size={13} />
+                <span>{currentTrack?.id === seedTrack.id && isPlaying ? 'NOW PLAYING' : 'BASED ON YOUR LISTENING'}</span>
+              </span>
+            </div>
+
+            <h1 className="banner-title">{seedTrack.title}</h1>
+            <p className="banner-artist-text">{seedTrack.artist}</p>
+            <p className="banner-sub">
+              Personalized Home radio and mixes curated automatically from what you listen to.
+            </p>
+
+            <div className="banner-buttons">
+              <button
+                className="banner-play-btn glow-yellow"
+                onClick={() => {
+                  if (currentTrack?.id === seedTrack.id) {
+                    togglePlay();
+                  } else {
+                    playTrack(seedTrack);
+                  }
+                }}
+              >
+                {currentTrack?.id === seedTrack.id && isPlaying ? (
+                  <>
+                    <Pause size={20} fill="currentColor" />
+                    <span>Pause</span>
+                  </>
+                ) : (
+                  <>
+                    <Play size={20} fill="currentColor" className="play-icon-offset" />
+                    <span>{currentTrack?.id === seedTrack.id ? 'Resume' : 'Play'}</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                className="banner-radio-btn"
+                onClick={() => handleSearch(seedPrimaryArtist)}
+              >
+                <Search size={16} />
+                <span>More by {seedPrimaryArtist || 'Artist'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="banner-art-wrap">
+            <img
+              src={seedTrack.artwork || FALLBACK_ART}
+              onError={(e) => { e.currentTarget.src = FALLBACK_ART; }}
+              alt={seedTrack.title}
+              className="banner-img"
+            />
+            {currentTrack?.id === seedTrack.id && isPlaying && (
+              <div className="banner-live-eq">
+                <span className="eq-bar" />
+                <span className="eq-bar" />
+                <span className="eq-bar" />
+                <span className="eq-bar" />
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="hero-banner hero-welcome-card glass-panel">
+          <div className="banner-content" style={{ maxWidth: '100%' }}>
+            <div className="banner-badge-row">
+              <span className="banner-badge gold-badge">
+                <Sparkles size={13} />
+                <span>YOUR PERSONALIZED MUSIC SPACE</span>
+              </span>
+            </div>
+            <h1 className="banner-title">Play What You Love</h1>
+            <p className="banner-artist-text">
+              Search any song above or tap a vibe below — your Home screen instantly builds around your taste.
+            </p>
+            <div className="mood-chips-bar" style={{ marginTop: 8 }}>
+              {quickDiscoveryTags.map((tag) => (
+                <button
+                  key={tag}
+                  className="mood-chip"
+                  onClick={() => handleSearch(tag)}
+                >
+                  <Search size={12} style={{ marginRight: 6 }} />
+                  <span>{tag}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Picks Grid (Driven by Played History + Related Recommendations, or Selected Mood Filter) */}
+      {quickPicksTracks.length > 0 && (
         <div className="quick-tiles-grid">
           {quickPicksTracks.map((track, idx) => {
             const isCurrent = currentTrack?.id === track.id;
@@ -243,101 +381,15 @@ export default function HomeFeed({ onOpenPlaylist }) {
             );
           })}
         </div>
-      ) : (
-        <div className="quick-empty-hint glass-panel">
-          <Sparkles size={16} color="var(--flipkart-yellow)" />
-          <span>Play any song below or search above — every track you listen to will appear here automatically.</span>
-        </div>
       )}
 
-      {/* Dynamic Featured Hero Spotlight */}
-      <div className="hero-banner glass-panel">
-        <div
-          className="hero-ambient-glow"
-          style={{ backgroundImage: `url(${activeSpotlight.track.artwork})` }}
-        />
-        <div className="banner-content">
-          <div className="banner-badge-row">
-            <span className="banner-badge gold-badge">
-              <Sparkles size={13} />
-              <span>{activeSpotlight.badge}</span>
-            </span>
-            <span className="banner-sub-tag">{activeSpotlight.tagline}</span>
-          </div>
-
-          <h1 className="banner-title">{activeSpotlight.track.title}</h1>
-          <p className="banner-artist-text">By {activeSpotlight.track.artist}</p>
-          <p className="banner-sub">{activeSpotlight.subtitle}</p>
-
-          <div className="banner-buttons">
-            <button
-              className="banner-play-btn glow-yellow"
-              onClick={() => {
-                if (currentTrack?.id === activeSpotlight.track.id) {
-                  togglePlay();
-                } else {
-                  playTrack(activeSpotlight.track);
-                }
-              }}
-            >
-              {currentTrack?.id === activeSpotlight.track.id && isPlaying ? (
-                <>
-                  <Pause size={20} fill="currentColor" />
-                  <span>Pause Track</span>
-                </>
-              ) : (
-                <>
-                  <Play size={20} fill="currentColor" className="play-icon-offset" />
-                  <span>Play Full Track</span>
-                </>
-              )}
-            </button>
-
-            <button
-              className="banner-radio-btn"
-              onClick={() => startRadio(activeSpotlight.track)}
-            >
-              <Radio size={18} />
-              <span>Start Radio Mix</span>
-            </button>
-
-            <button
-              className="banner-cycle-btn"
-              onClick={() => setFeaturedIndex((prev) => (prev + 1) % featuredSpotlights.length)}
-              title="Next Featured Track"
-            >
-              <RotateCcw size={16} />
-              <span>Next Spotlight</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="banner-art-wrap">
-          <img
-            src={activeSpotlight.track.artwork || FALLBACK_ART}
-            onError={(e) => { e.currentTarget.src = FALLBACK_ART; }}
-            alt={activeSpotlight.track.title}
-            className="banner-img"
-          />
-          {currentTrack?.id === activeSpotlight.track.id && isPlaying && (
-            <div className="banner-live-eq">
-              <span className="eq-bar" />
-              <span className="eq-bar" />
-              <span className="eq-bar" />
-              <span className="eq-bar" />
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* "Listen Again" / Recently Played Section */}
+      {/* "Listen Again" Horizontal Carousel (Strictly User's Real Played Songs) */}
       {history && history.length > 0 && (
         <div className="home-section listen-again-section">
           <div className="section-title-wrap">
             <div className="section-left-title">
               <RotateCcw size={22} className="section-title-icon" />
               <h2 className="home-section-title">Listen Again</h2>
-              <span className="listen-again-badge">{history.length} Played</span>
             </div>
             <div className="carousel-nav-arrows">
               <button
@@ -401,9 +453,6 @@ export default function HomeFeed({ onOpenPlaylist }) {
                   <div className="listen-card-info">
                     <span className="listen-card-title">{track.title}</span>
                     <span className="listen-card-artist">{track.artist}</span>
-                    <span className="listen-card-meta">
-                      {track.duration} • 320kbps HD
-                    </span>
                   </div>
                 </div>
               );
@@ -412,22 +461,133 @@ export default function HomeFeed({ onOpenPlaylist }) {
         </div>
       )}
 
-      {/* Today's Top 10 Indian Charts - Ranked List */}
+      {/* Dynamic Related Recommendations Based on User's Listening (YouTube Music Style) */}
+      {seedTrack && inspiredTracks.length > 0 && (
+        <div className="home-section">
+          <div className="section-title-wrap">
+            <div className="section-left-title">
+              <Sparkles size={22} className="section-title-icon" />
+              <div>
+                <h2 className="home-section-title">Inspired by {seedTrack.title}</h2>
+                <span className="section-subtitle">Recommended tracks matched to what you listen to</span>
+              </div>
+            </div>
+            <button
+              className="play-all-pill-btn"
+              onClick={() =>
+                playTrack(inspiredTracks[0], inspiredTracks, {
+                  keepQueue: true,
+                  sourceName: `Inspired by ${seedTrack.title}`
+                })
+              }
+            >
+              <Play size={14} fill="currentColor" />
+              <span>Play Mix</span>
+            </button>
+          </div>
+
+          <div className="listen-again-carousel">
+            {inspiredTracks.map((track, idx) => {
+              const isCurrent = currentTrack?.id === track.id;
+              const isCurrentPlaying = isCurrent && isPlaying;
+
+              return (
+                <div
+                  key={`${track.id || idx}-rec-${idx}`}
+                  className={`listen-again-card ${isCurrent ? 'active-history-card' : ''}`}
+                  onClick={() => {
+                    if (isCurrent) {
+                      togglePlay();
+                    } else {
+                      playTrack(track);
+                    }
+                  }}
+                >
+                  <div className="listen-card-thumb-wrap">
+                    <img
+                      src={track.artwork || FALLBACK_ART}
+                      onError={(e) => { e.currentTarget.src = FALLBACK_ART; }}
+                      alt={track.title}
+                      className="listen-card-thumb"
+                    />
+                    <div className="listen-card-overlay">
+                      <button className="listen-play-btn glow-yellow">
+                        {isCurrentPlaying ? (
+                          <Pause size={20} fill="currentColor" />
+                        ) : (
+                          <Play size={20} fill="currentColor" className="play-icon-offset" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="listen-card-info">
+                    <span className="listen-card-title">{track.title}</span>
+                    <span className="listen-card-artist">{track.artist}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Artists Tailored From User's Taste */}
+      {listenerArtists.length > 0 && (
+        <div className="home-section">
+          <div className="section-title-wrap">
+            <div className="section-left-title">
+              <Flame size={22} className="section-title-icon" />
+              <div>
+                <h2 className="home-section-title">Artists From Your Listening</h2>
+                <span className="section-subtitle">Tap any artist to explore more of their songs</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="artists-row">
+            {listenerArtists.map((artist, idx) => (
+              <div
+                key={`${artist.name}-${idx}`}
+                className="artist-circle-card"
+                onClick={() => handleSearch(artist.name)}
+              >
+                <div className="artist-avatar-container">
+                  <img
+                    src={artist.avatar || FALLBACK_ART}
+                    onError={(e) => { e.currentTarget.src = FALLBACK_ART; }}
+                    alt={artist.name}
+                    className="artist-circle-avatar"
+                  />
+                  <div className="artist-play-overlay">
+                    <Play size={22} fill="currentColor" />
+                  </div>
+                </div>
+                <span className="artist-circle-name">{artist.name}</span>
+                <span className="artist-circle-stat">{artist.sub}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* General Discovery Charts (Shown prominently for new listeners or below personalized sections) */}
       <div className="home-section">
         <div className="section-title-wrap">
           <div className="section-left-title">
             <TrendingUp size={22} className="section-title-icon" />
             <div>
-              <h2 className="home-section-title">Today's Top Hits • India</h2>
-              <span className="section-subtitle">Click any song to launch its smart Related Radio</span>
+              <h2 className="home-section-title">
+                {seedTrack ? 'Explore Charts' : 'Trending on AUREX'}
+              </h2>
+              <span className="section-subtitle">Tap any song to start listening</span>
             </div>
           </div>
           <button
             className="play-all-pill-btn"
-            onClick={() => playTrack(TOP_CHARTS_INDIA[0], TOP_CHARTS_INDIA, { keepQueue: true, sourceName: "Today's Top Hits • India" })}
+            onClick={() => playTrack(TOP_CHARTS_INDIA[0], TOP_CHARTS_INDIA, { keepQueue: true, sourceName: 'Explore Charts' })}
           >
             <Play size={14} fill="currentColor" />
-            <span>Play All Charts</span>
+            <span>Play All</span>
           </button>
         </div>
 
@@ -521,167 +681,6 @@ export default function HomeFeed({ onOpenPlaylist }) {
               </div>
             );
           })}
-        </div>
-      </div>
-
-      {/* Made For You / Daily Mixes */}
-      <div className="home-section">
-        <div className="section-title-wrap">
-          <div className="section-left-title">
-            <Sparkles size={22} className="section-title-icon" />
-            <div>
-              <h2 className="home-section-title">Made For You • Daily Mixes</h2>
-              <span className="section-subtitle">Tailored non-stop radio mixes updated daily</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="mixes-grid">
-          {DAILY_MIXES.map((mix) => {
-            const isActiveMix = queueSource === mix.title && isPlaying;
-            return (
-              <div
-                key={mix.id}
-                className="daily-mix-card"
-                onClick={() => {
-                  if (queueSource === mix.title) {
-                    togglePlay();
-                  } else {
-                    playTrack(mix.tracks[0], mix.tracks, { keepQueue: true, sourceName: mix.title });
-                  }
-                }}
-              >
-                <div className="mix-thumb-wrap">
-                  <img
-                    src={mix.artwork || FALLBACK_ART}
-                    onError={(e) => { e.currentTarget.src = FALLBACK_ART; }}
-                    alt={mix.title}
-                    className="mix-thumb"
-                  />
-                  <div
-                    className="mix-gradient-overlay"
-                    style={{
-                      background: 'linear-gradient(to top, rgba(0,0,0,0.9) 0%, transparent 60%)'
-                    }}
-                  />
-                  <span
-                    className="mix-accent-pill"
-                    style={{ backgroundColor: mix.accentColor }}
-                  >
-                    {mix.title}
-                  </span>
-                  <button className="mix-play-btn glow-yellow">
-                    {isActiveMix ? (
-                      <Pause size={22} fill="currentColor" />
-                    ) : (
-                      <Play size={22} fill="currentColor" className="play-icon-offset" />
-                    )}
-                  </button>
-                </div>
-                <div className="mix-info">
-                  <span className="mix-title">{mix.title}</span>
-                  <span className="mix-sub">{mix.subtitle}</span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Curated Mood & Genre Playlists */}
-      <div className="home-section">
-        <div className="section-title-wrap">
-          <div className="section-left-title">
-            <Headphones size={22} className="section-title-icon" />
-            <div>
-              <h2 className="home-section-title">Featured Playlists</h2>
-              <span className="section-subtitle">Hand-picked collections for every mood</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="playlist-showcase-grid">
-          {CURATED_PLAYLISTS.map((pl) => (
-            <div
-              key={pl.id}
-              className="curated-pl-card"
-              onClick={() => {
-                if (onOpenPlaylist) {
-                  onOpenPlaylist(pl.id);
-                } else {
-                  playTrack(pl.songs[0], pl.songs, { keepQueue: true, sourceName: pl.title });
-                }
-              }}
-            >
-              <div className="curated-pl-thumb-wrap">
-                <img
-                  src={pl.artwork || FALLBACK_ART}
-                  onError={(e) => { e.currentTarget.src = FALLBACK_ART; }}
-                  alt={pl.title}
-                  className="curated-pl-thumb"
-                />
-                <div className="curated-pl-overlay">
-                  <button
-                    className="grid-play-btn glow-yellow"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      playTrack(pl.songs[0], pl.songs, { keepQueue: true, sourceName: pl.title });
-                    }}
-                  >
-                    <Play size={22} fill="currentColor" className="play-icon-offset" />
-                  </button>
-                </div>
-              </div>
-              <div className="curated-pl-info">
-                <span className="curated-pl-title">{pl.title}</span>
-                <span className="curated-pl-desc">{pl.description}</span>
-                <span className="curated-pl-count">{pl.trackCount}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Popular Artists Showcase */}
-      <div className="home-section">
-        <div className="section-title-wrap">
-          <div className="section-left-title">
-            <Flame size={22} className="section-title-icon" />
-            <div>
-              <h2 className="home-section-title">Popular Artists</h2>
-              <span className="section-subtitle">Follow and stream your favorite voices</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="artists-row">
-          {featuredArtists.map((artist, idx) => (
-            <div
-              key={idx}
-              className="artist-circle-card"
-              onClick={() => {
-                if (artist.topSong) {
-                  startRadio(artist.topSong);
-                } else {
-                  handleSearch(artist.name);
-                }
-              }}
-            >
-              <div className="artist-avatar-container">
-                <img
-                  src={artist.avatar || FALLBACK_ART}
-                  onError={(e) => { e.currentTarget.src = FALLBACK_ART; }}
-                  alt={artist.name}
-                  className="artist-circle-avatar"
-                />
-                <div className="artist-play-overlay">
-                  <Play size={22} fill="currentColor" />
-                </div>
-              </div>
-              <span className="artist-circle-name">{artist.name}</span>
-              <span className="artist-circle-stat">{artist.subscribers}</span>
-            </div>
-          ))}
         </div>
       </div>
     </div>

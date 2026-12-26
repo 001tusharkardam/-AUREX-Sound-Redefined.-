@@ -23,7 +23,7 @@ import {
 import { usePlayer } from '../context/PlayerContext';
 import { getTrackQualityDisplay } from '../services/musicApi';
 
-const FALLBACK_ART = 'https://c.saavncdn.com/423/Arijit-Singh-All-Time-Best-Hindi-Hit-Love-Songs-Collection-Hindi-2026-20261008160834-500x500.jpg';
+const FALLBACK_ART = '/aurex-logo.png';
 
 export default function PlayerBar() {
   const {
@@ -132,6 +132,16 @@ export default function PlayerBar() {
     else setRepeatMode('off');
   };
 
+  const openPlayerSheet = () => {
+    const isMobileViewport = typeof window !== 'undefined' && window.innerWidth <= 768;
+    if (isMobileViewport) {
+      setExpandedTab('player');
+    } else if (expandedTab === 'player') {
+      setExpandedTab('upNext');
+    }
+    setIsExpandedPlayerOpen(!isExpandedPlayerOpen);
+  };
+
   const openTab = (tabName) => {
     setExpandedTab(tabName);
     setIsExpandedPlayerOpen(true);
@@ -186,7 +196,7 @@ export default function PlayerBar() {
         <div className="player-left">
           <div
             className="player-thumb-wrap"
-            onClick={() => setIsExpandedPlayerOpen(!isExpandedPlayerOpen)}
+            onClick={openPlayerSheet}
           >
             <img
               src={currentTrack.artwork || FALLBACK_ART}
@@ -201,7 +211,7 @@ export default function PlayerBar() {
 
           <div
             className="player-track-info"
-            onClick={() => setIsExpandedPlayerOpen(!isExpandedPlayerOpen)}
+            onClick={openPlayerSheet}
             style={{ cursor: 'pointer' }}
           >
             <div className="title-row">
