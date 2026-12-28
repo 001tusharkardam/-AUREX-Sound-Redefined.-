@@ -99,6 +99,10 @@ export async function sendOtpEmail({ to, name, otp, purpose }) {
       host: smtpHost,
       port: smtpPort,
       secure: smtpPort === 465,
+      requireTLS: smtpPort === 587,
+      connectionTimeout: 8000,
+      greetingTimeout: 8000,
+      socketTimeout: 10000,
       auth: {
         user: smtpUser,
         pass: smtpPass

@@ -164,6 +164,10 @@ async function handleVerifyOtp(req, res) {
     return sendJson(res, 400, { error: 'Please enter a valid 6-digit OTP code.' });
   }
 
+  if (!isMongoConfigured()) {
+    return sendJson(res, 503, { error: 'MongoDB Atlas is not configured yet on the backend.' });
+  }
+
   if (purpose === 'reset' && newPassword.length < 6) {
     return sendJson(res, 400, { error: 'New password must be at least 6 characters long.' });
   }
@@ -299,8 +303,12 @@ async function handleLogin(req, res) {
 async function handleMe(req, res) {
   const token = extractBearerToken(req);
   const payload = verifyAuthToken(token);
-  if (!payload?.sub) {
+  if (!payload?.sub || !ObjectId.isValid(payload.sub)) {
     return sendJson(res, 401, { error: 'Unauthorized session' });
+  }
+
+  if (!isMongoConfigured()) {
+    return sendJson(res, 503, { error: 'MongoDB Atlas is not configured yet on the backend.' });
   }
 
   const db = await getDatabase();
@@ -315,8 +323,12 @@ async function handleMe(req, res) {
 async function handleSync(req, res) {
   const token = extractBearerToken(req);
   const payload = verifyAuthToken(token);
-  if (!payload?.sub) {
+  if (!payload?.sub || !ObjectId.isValid(payload.sub)) {
     return sendJson(res, 401, { error: 'Unauthorized session' });
+  }
+
+  if (!isMongoConfigured()) {
+    return sendJson(res, 503, { error: 'MongoDB Atlas is not configured yet on the backend.' });
   }
 
   const body = await readJsonBody(req);
