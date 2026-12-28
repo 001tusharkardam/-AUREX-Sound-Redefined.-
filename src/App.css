@@ -3712,13 +3712,16 @@
    AUTHENTICATION PORTAL & EMAIL OTP VERIFICATION STYLES
    ======================================================== */
 .auth-portal-page {
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   position: relative;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   background-color: #050608;
   padding: 24px;
 }
@@ -3881,14 +3884,15 @@
   z-index: 10;
   width: 100%;
   max-width: 480px;
+  margin: auto;
   border-radius: 24px;
-  padding: 38px 36px 28px 36px;
+  padding: 34px 34px 26px 34px;
   background: rgba(18, 19, 24, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.85);
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
 }
@@ -3904,6 +3908,7 @@
 .auth-logo-badge {
   display: flex;
   align-items: center;
+  gap: 12px;
   cursor: pointer;
 }
 
@@ -4030,6 +4035,17 @@
   font-size: 14px;
   font-family: inherit;
   width: 100%;
+  color-scheme: dark;
+}
+
+.auth-input:-webkit-autofill,
+.auth-input:-webkit-autofill:hover,
+.auth-input:-webkit-autofill:focus,
+.auth-input:-webkit-autofill:active {
+  -webkit-text-fill-color: #ffffff !important;
+  -webkit-box-shadow: 0 0 0 1000px #15161c inset !important;
+  transition: background-color 9999s ease-out 0s;
+  caret-color: #ffffff;
 }
 
 .auth-input::placeholder {
@@ -6338,6 +6354,19 @@
     font-size: 11px !important;
   }
 
+  .otp-inputs-row {
+    gap: 6px !important;
+  }
+
+  .otp-digit-box {
+    flex: 1 1 0% !important;
+    min-width: 0 !important;
+    max-width: 46px !important;
+    width: auto !important;
+    height: 52px !important;
+    font-size: 20px !important;
+  }
+
   /* Modals (Email Inbox & Profile) */
   .email-inbox-overlay,
   .profile-modal-overlay {
@@ -7122,5 +7151,100 @@
     border-radius: 22px 22px 0 0;
     max-height: 86vh;
     padding: 18px 16px 24px 16px;
+  }
+}
+
+/* Real Auth Portal Enhancements & Avatar Initials */
+.auth-boot-screen {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  background: #050608;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.auth-success-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(46, 213, 115, 0.12);
+  border: 1px solid rgba(46, 213, 115, 0.35);
+  color: #4ade80;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.auth-method-row {
+  display: flex;
+  gap: 8px;
+}
+
+.auth-method-chip {
+  flex: 1;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.auth-method-chip.active {
+  background: rgba(255, 159, 0, 0.14);
+  border-color: rgba(255, 159, 0, 0.55);
+  color: var(--flipkart-yellow);
+}
+
+.auth-reset-header h3 {
+  font-size: 19px;
+  font-weight: 800;
+  margin: 0 0 4px 0;
+}
+
+.auth-reset-header p {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  margin: 0;
+  line-height: 1.4;
+}
+
+.user-avatar-initials {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #ff9f00, #ffb84d);
+  color: #09090d;
+  font-size: 11px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.user-avatar-initials.lg {
+  width: 42px;
+  height: 42px;
+  font-size: 15px;
+}
+
+@media (max-width: 480px) {
+  .user-name-abbr {
+    display: none;
+  }
+
+  .user-profile-badge {
+    padding: 4px 6px 4px 4px;
+    gap: 4px;
   }
 }

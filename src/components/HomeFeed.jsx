@@ -12,6 +12,7 @@ import {
   Heart,
   Search
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import {
   fetchRelatedMusic,
@@ -30,6 +31,7 @@ import {
 const FALLBACK_ART = '/aurex-logo.png';
 
 export default function HomeFeed() {
+  const { user } = useAuth();
   const {
     currentTrack,
     isPlaying,
@@ -204,6 +206,8 @@ export default function HomeFeed() {
   const quickDiscoveryTags = ['Punjabi Hits', 'Bollywood Romantic', 'Karan Aujla', 'Diljit Dosanjh', 'Global Pop', 'Lo-Fi Chill'];
   const seedPrimaryArtist = seedTrack ? getPrimaryArtist(seedTrack) : '';
 
+  const firstName = user?.name ? user.name.split(/\s+/)[0] : '';
+
   return (
     <div className="home-feed-container">
       {/* Top Greeting Header */}
@@ -213,7 +217,7 @@ export default function HomeFeed() {
             <Sparkles size={13} className="sparkle-gold" />
             <span>A U R E X • SOUND. REDEFINED.</span>
           </span>
-          <h1 className="greeting-heading">{getGreeting()}</h1>
+          <h1 className="greeting-heading">{firstName ? `${getGreeting()}, ${firstName}` : getGreeting()}</h1>
         </div>
       </div>
 

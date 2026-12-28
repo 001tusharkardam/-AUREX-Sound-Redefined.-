@@ -1,10 +1,38 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import dotenv from 'dotenv'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
+import { handleAuthAction } from './server/handlers/auth.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+function loadEnvIntoProcess() {
+  for (const filename of ['.env', '.env.local']) {
+    const filePath = path.resolve(__dirname, filename)
+    if (fs.existsSync(filePath)) {
+      dotenv.config({ path: filePath, override: true })
+    }
+  }
+}
+
+function aurexAuthDevMiddleware() {
+  return {
+    name: 'aurex-auth-dev-middleware',
+    configureServer(server) {
+      loadEnvIntoProcess()
+      server.middlewares.use(async (req, res, next) => {
+        const cleanPath = (req.url || '').split('?')[0]
+        if (!cleanPath.startsWith('/api/auth/')) {
+          return next()
+        }
+        const action = cleanPath.slice('/api/auth/'.length).replace(/\/+$/, '')
+        return handleAuthAction(action, req, res)
+      })
+    }
+  }
+}
 
 function copyReleaseApkOnVercel() {
   return {
@@ -22,7 +50,7 @@ function copyReleaseApkOnVercel() {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), copyReleaseApkOnVercel()],
+  plugins: [react(), aurexAuthDevMiddleware(), copyReleaseApkOnVercel()],
   server: {
     proxy: {
       '/api/saavn': {

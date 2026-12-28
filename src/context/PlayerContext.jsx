@@ -22,6 +22,7 @@ import {
   normalizeAudioFxConfig
 } from '../services/audioEffects';
 import { AurexAudio, isNativeAndroidAudio } from '../services/nativeAudio';
+import { useAuth } from './AuthContext';
 
 const PlayerContext = createContext();
 
@@ -76,6 +77,9 @@ function addToBoundedSet(setRef, value, limit) {
 }
 
 export function PlayerProvider({ children }) {
+  const auth = useAuth();
+  const authUser = auth?.user || null;
+  const syncCloudLibrary = auth?.syncCloudLibrary;
   const isNative = useMemo(() => isNativeAndroidAudio(), []);
   // Maintain a single shared HTML5 Audio instance on Web/PWA (idle on Native Android where ExoPlayer runs)
   const audioRef = useRef(typeof Audio !== 'undefined' ? new Audio() : null);
@@ -181,6 +185,58 @@ export function PlayerProvider({ children }) {
     }
     return [];
   });
+
+  const likedTracksRef = useRef(likedTracks);
+  const userPlaylistsRef = useRef(userPlaylists);
+  useEffect(() => { likedTracksRef.current = likedTracks; }, [likedTracks]);
+  useEffect(() => { userPlaylistsRef.current = userPlaylists; }, [userPlaylists]);
+
+  const lastSyncedUserIdRef = useRef(null);
+
+  // Hydrate MongoDB Atlas synced favorites & playlists when authenticated user loads
+  useEffect(() => {
+    const uid = authUser?.id || null;
+    if (!uid || lastSyncedUserIdRef.current === uid) return;
+    lastSyncedUserIdRef.current = uid;
+
+    if (Array.isArray(authUser.likedTracks) && authUser.likedTracks.length > 0) {
+      queueMicrotask(() => {
+        setLikedTracks(prev => {
+          const seen = new Set(authUser.likedTracks.map(t => t.id));
+          const merged = [...authUser.likedTracks, ...prev.filter(t => !seen.has(t.id))];
+          try {
+            localStorage.setItem(STORAGE_KEYS.LIKED, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+          return merged;
+        });
+      });
+    }
+    if (Array.isArray(authUser.userPlaylists) && authUser.userPlaylists.length > 0) {
+      queueMicrotask(() => {
+        setUserPlaylists(prev => {
+          const seen = new Set(authUser.userPlaylists.map(p => p.id));
+          const merged = [...authUser.userPlaylists, ...prev.filter(p => !seen.has(p.id))];
+          try {
+            localStorage.setItem(STORAGE_KEYS.PLAYLISTS, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+          return merged;
+        });
+      });
+    }
+  }, [authUser]);
+
+  // Helper to persist user's Liked Songs & Playlists to MongoDB Atlas
+  const pushLibrarySync = useCallback((nextLiked, nextPlaylists) => {
+    if (!syncCloudLibrary) return;
+    syncCloudLibrary({
+      likedTracks: nextLiked,
+      userPlaylists: nextPlaylists
+    });
+  }, [syncCloudLibrary]);
 
   // Related Tracks and Radio metadata
   const [relatedData, setRelatedData] = useState({
@@ -1524,9 +1580,10 @@ export function PlayerProvider({ children }) {
       } catch {
         // ignore
       }
+      pushLibrarySync(updated, userPlaylistsRef.current);
       return updated;
     });
-  }, [showToast]);
+  }, [pushLibrarySync, showToast]);
 
   // Direct HTML5 Audio Events & OS MediaSession Bindings (Web/PWA only; Native Android uses AurexPlaybackService)
   useEffect(() => {
@@ -2029,11 +2086,12 @@ export function PlayerProvider({ children }) {
       } catch {
         // ignore
       }
+      pushLibrarySync(likedTracksRef.current, updated);
       return updated;
     });
     showToast(`Playlist "${clean}" created`);
     return newPl;
-  }, [showToast]);
+  }, [pushLibrarySync, showToast]);
 
   const addTrackToPlaylist = useCallback((playlistId, track) => {
     if (!playlistId || !track) return;
@@ -2048,10 +2106,11 @@ export function PlayerProvider({ children }) {
       } catch {
         // ignore
       }
+      pushLibrarySync(likedTracksRef.current, updated);
       return updated;
     });
     showToast(`Added "${track.title}" to playlist`);
-  }, [showToast]);
+  }, [pushLibrarySync, showToast]);
 
   const removeTrackFromPlaylist = useCallback((playlistId, trackId) => {
     setUserPlaylists(prev => {
@@ -2064,9 +2123,10 @@ export function PlayerProvider({ children }) {
       } catch {
         // ignore
       }
+      pushLibrarySync(likedTracksRef.current, updated);
       return updated;
     });
-  }, []);
+  }, [pushLibrarySync]);
 
   const deletePlaylist = useCallback((playlistId) => {
     setUserPlaylists(prev => {
@@ -2076,10 +2136,11 @@ export function PlayerProvider({ children }) {
       } catch {
         // ignore
       }
+      pushLibrarySync(likedTracksRef.current, updated);
       return updated;
     });
     showToast('Playlist deleted');
-  }, [showToast]);
+  }, [pushLibrarySync, showToast]);
 
   const handleSearch = useCallback(async (query, autoPlayTop = false) => {
     const reqId = ++searchRequestIdRef.current;

@@ -4,28 +4,33 @@ import {
   Mic,
   MicOff,
   X,
-  Cast,
-  Bell,
-  Music,
-  Sparkles,
-  Volume2,
   CheckCircle2,
-  Play
+  SlidersHorizontal,
+  LogOut,
+  ChevronDown,
+  Database
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
-import { LOCAL_CATALOG } from '../services/localCatalog';
 import { AurexAudio, isNativeAndroidAudio } from '../services/nativeAudio';
 
 export default function Navbar() {
-  const { searchQuery, handleSearch, playTrack, audioQuality, setAudioQuality, showToast } = usePlayer();
+  const { user, logout } = useAuth();
+  const {
+    searchQuery,
+    handleSearch,
+    audioQuality,
+    likedTracks,
+    userPlaylists,
+    setIsAudioStudioOpen,
+    pausePlayback
+  } = usePlayer();
   const [localQuery, setLocalQuery] = useState(searchQuery);
   const [isFocused, setIsFocused] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [speechTranscript, setSpeechTranscript] = useState('');
   const [voiceNotice, setVoiceNotice] = useState('');
-  const [showCastMenu, setShowCastMenu] = useState(false);
-  const [showBellMenu, setShowBellMenu] = useState(false);
-  const [hasUnreadBell, setHasUnreadBell] = useState(true);
+  const [showProfileMenu, setShowProfileMenu] = useState(false);
 
   const searchInputRef = useRef(null);
   const navRightRef = useRef(null);
@@ -41,8 +46,7 @@ export default function Navbar() {
   useEffect(() => {
     const handleOutsideClick = (e) => {
       if (navRightRef.current && !navRightRef.current.contains(e.target)) {
-        setShowCastMenu(false);
-        setShowBellMenu(false);
+        setShowProfileMenu(false);
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
@@ -248,12 +252,19 @@ export default function Navbar() {
     'Save Your Tears The Weeknd'
   ].filter(s => s.toLowerCase().includes(localQuery.toLowerCase()) && localQuery.trim().length > 0);
 
-  const newReleaseAlerts = [
-    LOCAL_CATALOG[20], // O Maahi
-    LOCAL_CATALOG[22], // Admirin You
-    LOCAL_CATALOG[2],  // Tauba Tauba
-    LOCAL_CATALOG[1]   // Chaleya
-  ].filter(Boolean);
+  const initials = (user?.name || 'A')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase())
+    .join('') || 'A';
+  const firstName = (user?.name || 'Account').split(/\s+/)[0];
+
+  const handleLogout = () => {
+    setShowProfileMenu(false);
+    if (pausePlayback) pausePlayback();
+    logout();
+  };
 
   return (
     <nav className="navbar">
@@ -319,97 +330,71 @@ export default function Navbar() {
         </div>
       </div>
 
-      {/* Right: Actions */}
+      {/* Right: User Account Profile & Audio Settings */}
       <div className="nav-right" ref={navRightRef}>
-        {/* Audio Output / Cast Popover
-        <div className="nav-action-wrap">
+        <div className="profile-container">
           <button
-            className={`icon-btn ${showCastMenu ? 'active-nav-btn' : ''}`}
-            onClick={() => {
-              setShowCastMenu(!showCastMenu);
-              setShowBellMenu(false);
-            }}
-            title="Connect & Audio Quality"
+            type="button"
+            className="user-profile-badge"
+            onClick={() => setShowProfileMenu(!showProfileMenu)}
+            title={user?.email || 'Account'}
           >
-            <Cast size={20} />
+            <div className="user-avatar-initials">{initials}</div>
+            <span className="user-name-abbr">{firstName}</span>
+            <ChevronDown size={14} color="var(--text-secondary)" />
           </button>
 
-          {showCastMenu && (
-            <div className="nav-popover-menu glass-panel">
-              <div className="popover-head">
-                <Volume2 size={16} color="var(--flipkart-yellow)" />
-                <span>Audio Output & Quality</span>
-              </div>
-              <div className="device-active-row">
-                <CheckCircle2 size={15} color="#2ed573" />
-                <div>
-                  <span className="dev-title">This Device (Browser HD Audio)</span>
-                  <span className="dev-sub">{audioQuality} Studio Stream Ready</span>
+          {showProfileMenu && (
+            <div className="profile-dropdown glass-panel">
+              <div className="dropdown-user-header">
+                <div className="user-avatar-initials lg">{initials}</div>
+                <div className="dropdown-meta">
+                  <span className="dropdown-name">{user?.name || 'AUREX Member'}</span>
+                  <span className="dropdown-email">{user?.email || ''}</span>
+                  <div className="verified-badge-row">
+                    <CheckCircle2 size={12} />
+                    <span>Verified Account</span>
+                  </div>
                 </div>
               </div>
+
               <div className="dropdown-divider" />
-              <span className="popover-label">Streaming Bitrate</span>
-              {['320kbps', '160kbps', '96kbps'].map(q => (
+
+              <div className="dropdown-info-item">
+                <span className="plan-label">Cloud Sync</span>
+                <span className="plan-value gold-text" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <Database size={11} />
+                  <span>{likedTracks.length} Liked • {userPlaylists.length} Lists</span>
+                </span>
+              </div>
+
+              <div className="dropdown-menu-links">
                 <button
-                  key={q}
-                  className={`popover-opt-btn ${audioQuality === q ? 'selected' : ''}`}
+                  type="button"
+                  className="dropdown-link-btn"
                   onClick={() => {
-                    setAudioQuality(q);
-                    showToast(`Streaming quality set to ${q}`);
-                    setShowCastMenu(false);
+                    setShowProfileMenu(false);
+                    setIsAudioStudioOpen(true);
                   }}
                 >
-                  <span>{q === '320kbps' ? '320kbps Ultra HD' : q === '160kbps' ? '160kbps High' : '96kbps Data Saver'}</span>
-                  {audioQuality === q && <CheckCircle2 size={14} color="var(--flipkart-yellow)" />}
+                  <SlidersHorizontal size={15} />
+                  <span>Studio Audio ({audioQuality}) &amp; EQ</span>
                 </button>
-              ))}
+              </div>
+
+              <div className="dropdown-divider" />
+
+              <button
+                type="button"
+                className="dropdown-logout-btn"
+                onClick={handleLogout}
+              >
+                <LogOut size={15} />
+                <span>Sign Out</span>
+              </button>
             </div>
           )}
-        </div> */}
-
-        {/* Notifications / New Releases
-        <div className="nav-action-wrap">
-          <button
-            className={`icon-btn notification-btn ${showBellMenu ? 'active-nav-btn' : ''}`}
-            onClick={() => {
-              setShowBellMenu(!showBellMenu);
-              setHasUnreadBell(false);
-              setShowCastMenu(false);
-            }}
-            title="New Releases & Notifications"
-          >
-            <Bell size={20} />
-            {hasUnreadBell && <span className="badge-dot" />}
-          </button>
-
-          {showBellMenu && (
-            <div className="nav-popover-menu nav-bell-popover glass-panel">
-              <div className="popover-head">
-                <Sparkles size={16} color="var(--flipkart-yellow)" />
-                <span>Trending & New Releases</span>
-              </div>
-              <div className="bell-releases-list">
-                {newReleaseAlerts.map(track => (
-                  <div
-                    key={track.id}
-                    className="bell-release-row"
-                    onClick={() => {
-                      playTrack(track);
-                      setShowBellMenu(false);
-                    }}
-                  >
-                    <img src={track.artwork} alt={track.title} className="bell-thumb" />
-                    <div className="bell-meta">
-                      <span className="bell-title">{track.title}</span>
-                      <span className="bell-artist">{track.artist}</span>
-                    </div>
-                    <Play size={15} fill="currentColor" color="var(--flipkart-yellow)" />
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div> */}
+        </div>
       </div>
 
       {/* Real Web Speech Voice Search Active Modal */}

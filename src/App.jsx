@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import AuthPortal from './components/AuthPortal';
 import { PlayerProvider, usePlayer } from './context/PlayerContext';
 import Navbar from './components/Navbar';
 import Sidebar from './components/Sidebar';
@@ -267,10 +269,36 @@ function MainContent() {
   );
 }
 
-export default function App() {
+function AppShell() {
+  const { isAuthenticated, isAuthChecking } = useAuth();
+
+  if (isAuthChecking) {
+    return (
+      <div className="auth-boot-screen">
+        <div className="logo-icon aurex-logo-icon" style={{ width: 54, height: 54 }}>
+          <img src="/aurex-logo.png" alt="AUREX" className="logo-brand-img" />
+        </div>
+        <span className="brand-aurex" style={{ fontSize: 20 }}>A U R E X</span>
+        <span className="brand-tagline">SOUND. REDEFINED.</span>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <AuthPortal />;
+  }
+
   return (
     <PlayerProvider>
       <MainContent />
     </PlayerProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AppShell />
+    </AuthProvider>
   );
 }
