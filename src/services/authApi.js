@@ -87,8 +87,10 @@ export function loginWithPasswordApi({ email, password }) {
   });
 }
 
-export function fetchCurrentUserApi(token) {
-  return apiRequest('/api/auth/me', {
+export function fetchCurrentUserApi(token, sinceVersion = null) {
+  const hasSince = sinceVersion !== null && sinceVersion !== undefined && Number.isFinite(Number(sinceVersion));
+  const query = hasSince ? `?sinceVersion=${encodeURIComponent(String(Number(sinceVersion)))}` : '';
+  return apiRequest(`/api/auth/me${query}`, {
     method: 'GET',
     token
   });

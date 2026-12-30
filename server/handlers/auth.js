@@ -9,6 +9,10 @@ import {
   isValidEmail,
   normalizeEmail,
   readJsonBody,
+  sanitizeAudioSettings,
+  sanitizeLastSession,
+  sanitizePlaylists,
+  sanitizeTrackList,
   sanitizeUser,
   sendJson,
   setCorsHeaders,
@@ -233,6 +237,11 @@ async function handleVerifyOtp(req, res) {
       ...userFields,
       likedTracks: [],
       userPlaylists: [],
+      history: [],
+      lastSession: null,
+      audioSettings: null,
+      syncVersion: 0,
+      libraryUpdatedAt: null,
       createdAt: now
     };
     const result = await usersCol.insertOne(insertDoc);
@@ -317,7 +326,27 @@ async function handleMe(req, res) {
     return sendJson(res, 401, { error: 'Account no longer exists' });
   }
 
-  return sendJson(res, 200, { ok: true, user: sanitizeUser(user) });
+  let sinceVersion = null;
+  try {
+    const parsedUrl = new URL(req.url || '/', 'http://localhost');
+    const rawSince = parsedUrl.searchParams.get('sinceVersion');
+    if (rawSince !== null && rawSince !== '' && Number.isFinite(Number(rawSince))) {
+      sinceVersion = Number(rawSince);
+    }
+  } catch {
+    // ignore malformed query string
+  }
+
+  const currentVersion = Number.isFinite(Number(user.syncVersion)) ? Number(user.syncVersion) : 0;
+  if (sinceVersion !== null && sinceVersion === currentVersion) {
+    return sendJson(res, 200, {
+      ok: true,
+      unchanged: true,
+      syncVersion: currentVersion
+    });
+  }
+
+  return sendJson(res, 200, { ok: true, unchanged: false, user: sanitizeUser(user) });
 }
 
 async function handleSync(req, res) {
@@ -332,20 +361,58 @@ async function handleSync(req, res) {
   }
 
   const body = await readJsonBody(req);
-  const updateSet = { updatedAt: new Date() };
+  const now = new Date();
+  const updateSet = {
+    updatedAt: now,
+    libraryUpdatedAt: now
+  };
+  let hasChanges = false;
+
   if (Array.isArray(body.likedTracks)) {
-    updateSet.likedTracks = body.likedTracks.slice(0, 500);
+    updateSet.likedTracks = sanitizeTrackList(body.likedTracks, 500);
+    hasChanges = true;
   }
   if (Array.isArray(body.userPlaylists)) {
-    updateSet.userPlaylists = body.userPlaylists.slice(0, 100);
+    updateSet.userPlaylists = sanitizePlaylists(body.userPlaylists, 100);
+    hasChanges = true;
+  }
+  if (Array.isArray(body.history)) {
+    updateSet.history = sanitizeTrackList(body.history, 30);
+    hasChanges = true;
+  }
+  if ('lastSession' in body) {
+    updateSet.lastSession = sanitizeLastSession(body.lastSession);
+    hasChanges = true;
+  }
+  if (body.audioSettings && typeof body.audioSettings === 'object') {
+    updateSet.audioSettings = sanitizeAudioSettings(body.audioSettings);
+    hasChanges = true;
+  }
+
+  if (!hasChanges) {
+    return sendJson(res, 400, { error: 'No syncable user fields provided.' });
   }
 
   const db = await getDatabase();
-  await db.collection('users').updateOne(
+  const result = await db.collection('users').findOneAndUpdate(
     { _id: new ObjectId(payload.sub) },
-    { $set: updateSet }
+    {
+      $set: updateSet,
+      $inc: { syncVersion: 1 }
+    },
+    { returnDocument: 'after' }
   );
-  return sendJson(res, 200, { ok: true });
+  const updatedDoc = result?.value !== undefined ? result.value : result;
+  if (!updatedDoc) {
+    return sendJson(res, 404, { error: 'Account no longer exists' });
+  }
+
+  return sendJson(res, 200, {
+    ok: true,
+    syncVersion: Number(updatedDoc.syncVersion || 0),
+    libraryUpdatedAt: updatedDoc.libraryUpdatedAt || now,
+    user: sanitizeUser(updatedDoc)
+  });
 }
 
 export async function handleAuthAction(action, req, res) {

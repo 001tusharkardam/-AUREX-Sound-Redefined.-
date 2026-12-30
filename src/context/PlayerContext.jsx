@@ -27,6 +27,7 @@ import { useAuth } from './AuthContext';
 const PlayerContext = createContext();
 
 const STORAGE_KEYS = {
+  OWNER_ID: 'fm_v2_owner_id',
   HISTORY: 'fm_v2_history',
   LIKED: 'fm_v2_liked',
   PLAYLISTS: 'fm_v2_playlists',
@@ -188,55 +189,275 @@ export function PlayerProvider({ children }) {
 
   const likedTracksRef = useRef(likedTracks);
   const userPlaylistsRef = useRef(userPlaylists);
+  const historyRef = useRef(history);
   useEffect(() => { likedTracksRef.current = likedTracks; }, [likedTracks]);
   useEffect(() => { userPlaylistsRef.current = userPlaylists; }, [userPlaylists]);
+  useEffect(() => { historyRef.current = history; }, [history]);
 
-  const lastSyncedUserIdRef = useRef(null);
+  const pendingCloudPatchRef = useRef({});
+  const cloudSyncTimerRef = useRef(null);
+  const lastCloudPositionSyncAtRef = useRef(0);
+  const lastAppliedCloudVersionRef = useRef(-1);
+  const didFirstMigrationCheckRef = useRef(false);
 
-  // Hydrate MongoDB Atlas synced favorites & playlists when authenticated user loads
+  const flushCloudSync = useCallback(() => {
+    if (cloudSyncTimerRef.current) {
+      clearTimeout(cloudSyncTimerRef.current);
+      cloudSyncTimerRef.current = null;
+    }
+    const patch = pendingCloudPatchRef.current;
+    const keys = Object.keys(patch);
+    if (keys.length === 0 || !syncCloudLibrary) return;
+    pendingCloudPatchRef.current = {};
+    syncCloudLibrary(patch);
+  }, [syncCloudLibrary]);
+
+  const queueCloudSync = useCallback((patch, immediate = false) => {
+    if (!syncCloudLibrary || !patch || typeof patch !== 'object') return;
+    pendingCloudPatchRef.current = {
+      ...pendingCloudPatchRef.current,
+      ...patch
+    };
+    if (immediate) {
+      flushCloudSync();
+      return;
+    }
+    if (cloudSyncTimerRef.current) {
+      clearTimeout(cloudSyncTimerRef.current);
+    }
+    cloudSyncTimerRef.current = setTimeout(() => {
+      flushCloudSync();
+    }, 280);
+  }, [flushCloudSync, syncCloudLibrary]);
+
+  // Authoritative multi-device MongoDB Atlas sync & live cross-device updates
   useEffect(() => {
     const uid = authUser?.id || null;
-    if (!uid || lastSyncedUserIdRef.current === uid) return;
-    lastSyncedUserIdRef.current = uid;
+    if (!uid) return;
 
-    if (Array.isArray(authUser.likedTracks) && authUser.likedTracks.length > 0) {
-      queueMicrotask(() => {
-        setLikedTracks(prev => {
-          const seen = new Set(authUser.likedTracks.map(t => t.id));
-          const merged = [...authUser.likedTracks, ...prev.filter(t => !seen.has(t.id))];
+    try {
+      localStorage.setItem(STORAGE_KEYS.OWNER_ID, uid);
+    } catch {
+      // ignore
+    }
+
+    const cloudVersion = Number(authUser.syncVersion) || 0;
+    const cloudLiked = Array.isArray(authUser.likedTracks) ? authUser.likedTracks : [];
+    const cloudPlaylists = Array.isArray(authUser.userPlaylists) ? authUser.userPlaylists : [];
+    const cloudHistory = Array.isArray(authUser.history) ? authUser.history : [];
+    const cloudSession = authUser.lastSession && authUser.lastSession.track ? authUser.lastSession : null;
+    const cloudAudio = authUser.audioSettings && typeof authUser.audioSettings === 'object' ? authUser.audioSettings : null;
+
+    // Upgrade migration: if brand-new cloud record has never synced yet, upload pre-existing device data once
+    if (
+      !didFirstMigrationCheckRef.current &&
+      cloudVersion === 0 &&
+      !authUser.libraryUpdatedAt &&
+      cloudLiked.length === 0 &&
+      cloudPlaylists.length === 0 &&
+      cloudHistory.length === 0 &&
+      !cloudSession
+    ) {
+      didFirstMigrationCheckRef.current = true;
+      lastAppliedCloudVersionRef.current = 0;
+
+      const hasLocalData =
+        likedTracksRef.current.length > 0 ||
+        userPlaylistsRef.current.length > 0 ||
+        historyRef.current.length > 0 ||
+        Boolean(currentTrackRef.current);
+
+      if (hasLocalData) {
+        const curTrack = currentTrackRef.current;
+        const rawQueue = queueRef.current || [];
+        const rawIdx = currentIndexRef.current || 0;
+        const { queue: savedQueue, currentIndex: savedIdx } = computePersistedQueueWindow(rawQueue, rawIdx, 25);
+        queueCloudSync({
+          likedTracks: likedTracksRef.current,
+          userPlaylists: userPlaylistsRef.current,
+          history: historyRef.current,
+          ...(curTrack
+            ? {
+                lastSession: {
+                  track: curTrack,
+                  currentTime: currentTimeRef.current || 0,
+                  duration: durationRef.current || 210,
+                  queue: savedQueue,
+                  currentIndex: savedIdx,
+                  queueSource: queueSourceRef.current || 'Up Next',
+                  isPlaylistQueue: Boolean(isPlaylistQueueRef.current),
+                  isShuffle: Boolean(isShuffleRef.current),
+                  repeatMode: repeatModeRef.current || 'off',
+                  updatedAt: Date.now()
+                }
+              }
+            : {}),
+          audioSettings: {
+            quality: audioQualityRef.current,
+            volume: volumeRef.current,
+            audioFx: audioFxRef.current
+          }
+        }, true);
+        return;
+      }
+    }
+
+    if (lastAppliedCloudVersionRef.current >= cloudVersion) return;
+    if (Object.keys(pendingCloudPatchRef.current).length > 0) return;
+
+    didFirstMigrationCheckRef.current = true;
+    lastAppliedCloudVersionRef.current = cloudVersion;
+
+    queueMicrotask(() => {
+      setLikedTracks(cloudLiked);
+      likedTracksRef.current = cloudLiked;
+      try {
+        localStorage.setItem(STORAGE_KEYS.LIKED, JSON.stringify(cloudLiked));
+      } catch {
+        // ignore
+      }
+
+      setUserPlaylists(cloudPlaylists);
+      userPlaylistsRef.current = cloudPlaylists;
+      try {
+        localStorage.setItem(STORAGE_KEYS.PLAYLISTS, JSON.stringify(cloudPlaylists));
+      } catch {
+        // ignore
+      }
+
+      setHistory(cloudHistory);
+      historyRef.current = cloudHistory;
+      try {
+        localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(cloudHistory));
+      } catch {
+        // ignore
+      }
+
+      const nextQuality =
+        cloudAudio && ['320kbps', '160kbps', '96kbps'].includes(cloudAudio.quality)
+          ? cloudAudio.quality
+          : audioQualityRef.current;
+
+      if (cloudAudio) {
+        if (nextQuality !== audioQualityRef.current) {
+          setAudioQualityState(nextQuality);
+          audioQualityRef.current = nextQuality;
           try {
-            localStorage.setItem(STORAGE_KEYS.LIKED, JSON.stringify(merged));
+            localStorage.setItem(STORAGE_KEYS.QUALITY, nextQuality);
           } catch {
             // ignore
           }
-          return merged;
-        });
-      });
-    }
-    if (Array.isArray(authUser.userPlaylists) && authUser.userPlaylists.length > 0) {
-      queueMicrotask(() => {
-        setUserPlaylists(prev => {
-          const seen = new Set(authUser.userPlaylists.map(p => p.id));
-          const merged = [...authUser.userPlaylists, ...prev.filter(p => !seen.has(p.id))];
+        }
+        if (typeof cloudAudio.volume === 'number' && !isNaN(cloudAudio.volume)) {
+          const safeVol = Math.max(0, Math.min(1, cloudAudio.volume));
+          setVolume(safeVol);
+          volumeRef.current = safeVol;
+          setIsMuted(safeVol === 0);
+          isMutedRef.current = safeVol === 0;
+          if (!isNative && audioRef.current) {
+            audioRef.current.volume = safeVol;
+          }
           try {
-            localStorage.setItem(STORAGE_KEYS.PLAYLISTS, JSON.stringify(merged));
+            localStorage.setItem(STORAGE_KEYS.VOLUME, String(safeVol));
           } catch {
             // ignore
           }
-          return merged;
-        });
-      });
-    }
-  }, [authUser]);
+        }
+        if (cloudAudio.audioFx && typeof cloudAudio.audioFx === 'object') {
+          const nextFx = normalizeAudioFxConfig(cloudAudio.audioFx);
+          setAudioFxState(nextFx);
+          audioFxRef.current = nextFx;
+          try {
+            localStorage.setItem(STORAGE_KEYS.AUDIO_FX, JSON.stringify(nextFx));
+          } catch {
+            // ignore
+          }
+        }
+      }
 
-  // Helper to persist user's Liked Songs & Playlists to MongoDB Atlas
-  const pushLibrarySync = useCallback((nextLiked, nextPlaylists) => {
-    if (!syncCloudLibrary) return;
-    syncCloudLibrary({
-      likedTracks: nextLiked,
-      userPlaylists: nextPlaylists
+      // Apply cloud lastSession (Last Played Song, Queue, Position) when this device is idle
+      if (cloudSession && !isPlayingRef.current && !isSwitchingTrackRef.current) {
+        const rawQueue = Array.isArray(cloudSession.queue) && cloudSession.queue.length > 0
+          ? cloudSession.queue
+          : [cloudSession.track];
+        const hydratedQueue = rawQueue.map(item => applyQualityToTrack(item, nextQuality));
+        const hydratedIdx = Math.max(0, Math.min(Number(cloudSession.currentIndex) || 0, hydratedQueue.length - 1));
+        const hydratedTrack = applyQualityToTrack(cloudSession.track, nextQuality);
+        const trackChanged = currentTrackRef.current?.id !== hydratedTrack.id;
+
+        setCurrentTrack(hydratedTrack);
+        currentTrackRef.current = hydratedTrack;
+        setQueue(hydratedQueue);
+        queueRef.current = hydratedQueue;
+        setCurrentIndex(hydratedIdx);
+        currentIndexRef.current = hydratedIdx;
+        setQueueSource(cloudSession.queueSource || 'Up Next');
+        queueSourceRef.current = cloudSession.queueSource || 'Up Next';
+        setIsPlaylistQueue(Boolean(cloudSession.isPlaylistQueue));
+        isPlaylistQueueRef.current = Boolean(cloudSession.isPlaylistQueue);
+
+        const nextShuffle = Boolean(cloudSession.isShuffle);
+        setIsShuffleState(nextShuffle);
+        isShuffleRef.current = nextShuffle;
+
+        const nextRepeat = ['one', 'all', 'off'].includes(cloudSession.repeatMode) ? cloudSession.repeatMode : 'off';
+        setRepeatModeState(nextRepeat);
+        repeatModeRef.current = nextRepeat;
+
+        const nextTime = Math.max(0, Number(cloudSession.currentTime) || 0);
+        const nextDur = Number(cloudSession.duration) > 0
+          ? Number(cloudSession.duration)
+          : (hydratedTrack.durationMs ? Math.floor(hydratedTrack.durationMs / 1000) : 210);
+        setCurrentTime(nextTime);
+        currentTimeRef.current = nextTime;
+        setDuration(nextDur);
+        durationRef.current = nextDur;
+        pendingResumeTimeRef.current = nextTime > 0 ? nextTime : null;
+
+        if (!isNative && audioRef.current && audioRef.current.paused) {
+          if (trackChanged) {
+            audioRef.current.removeAttribute('src');
+            audioRef.current.load();
+          } else if (
+            audioRef.current.readyState >= 1 &&
+            Math.abs((audioRef.current.currentTime || 0) - nextTime) > 2
+          ) {
+            try {
+              audioRef.current.currentTime = nextTime;
+            } catch {
+              // ignore seek error on unloaded metadata
+            }
+          }
+        } else if (isNative) {
+          if (trackChanged) {
+            AurexAudio.setQueueAndPlay({
+              tracks: hydratedQueue,
+              startIndex: hydratedIdx,
+              startPositionSec: nextTime,
+              autoPlay: false,
+              shuffle: nextShuffle,
+              repeatMode: nextRepeat,
+              playbackRate: playbackRateRef.current || 1.0,
+              volume: volumeRef.current
+            }).catch(() => {});
+          } else if (Math.abs((currentTimeRef.current || 0) - nextTime) > 2) {
+            AurexAudio.seekTo({ seconds: nextTime }).catch(() => {});
+          }
+        }
+
+        try {
+          localStorage.setItem(STORAGE_KEYS.LAST_SESSION, JSON.stringify({
+            ...cloudSession,
+            track: hydratedTrack,
+            queue: hydratedQueue,
+            currentIndex: hydratedIdx
+          }));
+        } catch {
+          // ignore
+        }
+      }
     });
-  }, [syncCloudLibrary]);
+  }, [authUser, isNative, queueCloudSync]);
 
   // Related Tracks and Radio metadata
   const [relatedData, setRelatedData] = useState({
@@ -452,9 +673,16 @@ export function PlayerProvider({ children }) {
       } else {
         applyWebAudioDsp(next, isDspModified(next));
       }
+      queueCloudSync({
+        audioSettings: {
+          quality: audioQualityRef.current,
+          volume: volumeRef.current,
+          audioFx: next
+        }
+      });
       return next;
     });
-  }, [applyWebAudioDsp, isNative, syncNativeAudioFx]);
+  }, [applyWebAudioDsp, isNative, queueCloudSync, syncNativeAudioFx]);
 
   const clearSwitchGuard = useCallback(() => {
     isSwitchingTrackRef.current = false;
@@ -464,7 +692,7 @@ export function PlayerProvider({ children }) {
     }
   }, []);
 
-  const persistLastSession = useCallback((override = {}) => {
+  const persistLastSession = useCallback((override = {}, syncToCloud = true) => {
     const track = 'track' in override ? override.track : currentTrackRef.current;
     if (!track) return;
     try {
@@ -485,10 +713,14 @@ export function PlayerProvider({ children }) {
         updatedAt: Date.now()
       };
       localStorage.setItem(STORAGE_KEYS.LAST_SESSION, JSON.stringify(payload));
+      if (syncToCloud) {
+        lastCloudPositionSyncAtRef.current = Date.now();
+        queueCloudSync({ lastSession: payload });
+      }
     } catch {
       // ignore storage quota errors
     }
-  }, []);
+  }, [queueCloudSync]);
 
   const syncMediaSessionMetadata = useCallback((track, stateOverride = null) => {
     if (typeof window === 'undefined' || !('mediaSession' in navigator) || !track) return;
@@ -610,6 +842,25 @@ export function PlayerProvider({ children }) {
     extractDedupKeys(track).forEach(k => playedKeysRef.current.add(k));
   }, []);
 
+  const recordHistoryTrack = useCallback((track) => {
+    if (!track) return;
+    setHistory(prev => {
+      const targetCanon = getCanonicalTitle(track.title);
+      const filtered = prev.filter(
+        t => t.id !== track.id && getCanonicalTitle(t.title) !== targetCanon
+      );
+      const updated = [track, ...filtered].slice(0, 30);
+      historyRef.current = updated;
+      try {
+        localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(updated));
+      } catch {
+        // ignore quota errors
+      }
+      queueCloudSync({ history: updated });
+      return updated;
+    });
+  }, [queueCloudSync]);
+
   // Preload restored last-played track metadata + OS MediaSession on initial mount without autoplaying
   useEffect(() => {
     if (isNative) {
@@ -653,19 +904,7 @@ export function PlayerProvider({ children }) {
             setCurrentTrack(resolvedTrack);
             currentTrackRef.current = resolvedTrack;
             recordPlayedTrack(resolvedTrack);
-            setHistory(prev => {
-              const targetCanon = getCanonicalTitle(resolvedTrack.title);
-              const filtered = prev.filter(
-                t => t.id !== resolvedTrack.id && getCanonicalTitle(t.title) !== targetCanon
-              );
-              const updated = [resolvedTrack, ...filtered].slice(0, 30);
-              try {
-                localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(updated));
-              } catch {
-                // ignore quota errors
-              }
-              return updated;
-            });
+            recordHistoryTrack(resolvedTrack);
           }
         }
 
@@ -774,7 +1013,7 @@ export function PlayerProvider({ children }) {
         audio.load();
       }
     }
-  }, [initialSession, isNative, persistLastSession, recordPlayedTrack, syncMediaSessionMetadata, syncMediaSessionPosition]);
+  }, [initialSession, isNative, persistLastSession, recordHistoryTrack, recordPlayedTrack, syncMediaSessionMetadata, syncMediaSessionPosition]);
 
   const showToast = useCallback((msg) => {
     setToastMessage(msg);
@@ -981,19 +1220,7 @@ export function PlayerProvider({ children }) {
     }
 
     const scheduleDeferredSave = () => {
-      setHistory(prev => {
-        const targetCanon = getCanonicalTitle(track.title);
-        const filtered = prev.filter(
-          t => t.id !== track.id && getCanonicalTitle(t.title) !== targetCanon
-        );
-        const updated = [track, ...filtered].slice(0, 30);
-        try {
-          localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(updated));
-        } catch {
-          // ignore quota errors
-        }
-        return updated;
-      });
+      recordHistoryTrack(track);
 
       persistLastSession({
         track,
@@ -1011,7 +1238,7 @@ export function PlayerProvider({ children }) {
     } else {
       scheduleDeferredSave();
     }
-  }, [applyWebAudioDsp, clearSwitchGuard, isNative, persistLastSession, recordPlayedTrack, scheduleAdjacentAudioPrefetch, syncMediaSessionMetadata, syncMediaSessionPosition]);
+  }, [applyWebAudioDsp, clearSwitchGuard, isNative, persistLastSession, recordHistoryTrack, recordPlayedTrack, scheduleAdjacentAudioPrefetch, syncMediaSessionMetadata, syncMediaSessionPosition]);
 
   // Background Related Info & Radio Tail Upgrader (NEVER mutates active Playlist queues!)
   useEffect(() => {
@@ -1393,8 +1620,9 @@ export function PlayerProvider({ children }) {
     }
     setIsPlaying(false);
     isPlayingRef.current = false;
-    persistLastSession();
-  }, [clearSwitchGuard, isNative, persistLastSession]);
+    persistLastSession({}, true);
+    flushCloudSync();
+  }, [clearSwitchGuard, flushCloudSync, isNative, persistLastSession]);
 
   const stopPlayback = useCallback(() => {
     clearSwitchGuard();
@@ -1469,7 +1697,14 @@ export function PlayerProvider({ children }) {
     } catch {
       // ignore
     }
-  }, [isNative]);
+    queueCloudSync({
+      audioSettings: {
+        quality: audioQualityRef.current,
+        volume: safeVol,
+        audioFx: audioFxRef.current
+      }
+    });
+  }, [isNative, queueCloudSync]);
 
   const toggleMute = useCallback(() => {
     if (isMutedRef.current) {
@@ -1580,10 +1815,10 @@ export function PlayerProvider({ children }) {
       } catch {
         // ignore
       }
-      pushLibrarySync(updated, userPlaylistsRef.current);
+      queueCloudSync({ likedTracks: updated }, true);
       return updated;
     });
-  }, [pushLibrarySync, showToast]);
+  }, [queueCloudSync, showToast]);
 
   // Direct HTML5 Audio Events & OS MediaSession Bindings (Web/PWA only; Native Android uses AurexPlaybackService)
   useEffect(() => {
@@ -1664,10 +1899,11 @@ export function PlayerProvider({ children }) {
         syncMediaSessionPosition(curPos, liveDur, playbackRateRef.current);
       }
 
-      // Throttle localStorage persistence during steady playback to avoid main-thread JSON thrashing
+      // Throttle localStorage persistence during steady playback (5s) and cloud progress sync (15s)
       if (now - lastSessionSaveAtRef.current >= SESSION_SAVE_THROTTLE_MS && currentTrackRef.current) {
         lastSessionSaveAtRef.current = now;
-        persistLastSession({ currentTime: curPos });
+        const shouldCloudSync = now - lastCloudPositionSyncAtRef.current >= 15000;
+        persistLastSession({ currentTime: curPos }, shouldCloudSync);
       }
 
       // Pre-cache current track once played steadily (>3s), and pre-cache next track near end (<=22s left) for instant lockscreen transition
@@ -1938,10 +2174,13 @@ export function PlayerProvider({ children }) {
   // Save exact playback state across tab hide / activity recreation / foreground return + release timers on unmount
   useEffect(() => {
     const audioInstance = audioRef.current;
-    const saveNow = () => persistLastSession();
+    const saveNow = () => {
+      persistLastSession({}, true);
+      flushCloudSync();
+    };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
-        persistLastSession();
+        saveNow();
       } else if (document.visibilityState === 'visible') {
         if (isNative) {
           AurexAudio.getState().catch(() => {});
@@ -1973,6 +2212,7 @@ export function PlayerProvider({ children }) {
       window.removeEventListener('beforeunload', saveNow);
       window.removeEventListener('pagehide', saveNow);
       document.removeEventListener('visibilitychange', onVisibility);
+      if (cloudSyncTimerRef.current) clearTimeout(cloudSyncTimerRef.current);
       if (sleepTimerIntervalRef.current) clearInterval(sleepTimerIntervalRef.current);
       if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
       if (switchGuardTimerRef.current) clearTimeout(switchGuardTimerRef.current);
@@ -1987,7 +2227,7 @@ export function PlayerProvider({ children }) {
         webAudioGraphRef.current = null;
       }
     };
-  }, [isNative, persistLastSession, syncMediaSessionMetadata, syncMediaSessionPosition]);
+  }, [flushCloudSync, isNative, persistLastSession, syncMediaSessionMetadata, syncMediaSessionPosition]);
 
   const addToQueue = useCallback((track) => {
     if (!track) return;
@@ -2081,17 +2321,18 @@ export function PlayerProvider({ children }) {
     };
     setUserPlaylists(prev => {
       const updated = [newPl, ...prev];
+      userPlaylistsRef.current = updated;
       try {
         localStorage.setItem(STORAGE_KEYS.PLAYLISTS, JSON.stringify(updated));
       } catch {
         // ignore
       }
-      pushLibrarySync(likedTracksRef.current, updated);
+      queueCloudSync({ userPlaylists: updated }, true);
       return updated;
     });
     showToast(`Playlist "${clean}" created`);
     return newPl;
-  }, [pushLibrarySync, showToast]);
+  }, [queueCloudSync, showToast]);
 
   const addTrackToPlaylist = useCallback((playlistId, track) => {
     if (!playlistId || !track) return;
@@ -2101,16 +2342,17 @@ export function PlayerProvider({ children }) {
         if (pl.songs.some(s => s.id === track.id)) return pl;
         return { ...pl, songs: [...pl.songs, track] };
       });
+      userPlaylistsRef.current = updated;
       try {
         localStorage.setItem(STORAGE_KEYS.PLAYLISTS, JSON.stringify(updated));
       } catch {
         // ignore
       }
-      pushLibrarySync(likedTracksRef.current, updated);
+      queueCloudSync({ userPlaylists: updated }, true);
       return updated;
     });
     showToast(`Added "${track.title}" to playlist`);
-  }, [pushLibrarySync, showToast]);
+  }, [queueCloudSync, showToast]);
 
   const removeTrackFromPlaylist = useCallback((playlistId, trackId) => {
     setUserPlaylists(prev => {
@@ -2118,29 +2360,31 @@ export function PlayerProvider({ children }) {
         if (pl.id !== playlistId) return pl;
         return { ...pl, songs: pl.songs.filter(s => s.id !== trackId) };
       });
+      userPlaylistsRef.current = updated;
       try {
         localStorage.setItem(STORAGE_KEYS.PLAYLISTS, JSON.stringify(updated));
       } catch {
         // ignore
       }
-      pushLibrarySync(likedTracksRef.current, updated);
+      queueCloudSync({ userPlaylists: updated }, true);
       return updated;
     });
-  }, [pushLibrarySync]);
+  }, [queueCloudSync]);
 
   const deletePlaylist = useCallback((playlistId) => {
     setUserPlaylists(prev => {
       const updated = prev.filter(pl => pl.id !== playlistId);
+      userPlaylistsRef.current = updated;
       try {
         localStorage.setItem(STORAGE_KEYS.PLAYLISTS, JSON.stringify(updated));
       } catch {
         // ignore
       }
-      pushLibrarySync(likedTracksRef.current, updated);
+      queueCloudSync({ userPlaylists: updated }, true);
       return updated;
     });
     showToast('Playlist deleted');
-  }, [pushLibrarySync, showToast]);
+  }, [queueCloudSync, showToast]);
 
   const handleSearch = useCallback(async (query, autoPlayTop = false) => {
     const reqId = ++searchRequestIdRef.current;
@@ -2178,13 +2422,15 @@ export function PlayerProvider({ children }) {
 
   const clearHistory = useCallback(() => {
     setHistory([]);
+    historyRef.current = [];
     try {
       localStorage.removeItem(STORAGE_KEYS.HISTORY);
     } catch {
       // ignore
     }
+    queueCloudSync({ history: [] }, true);
     showToast('Listening history cleared');
-  }, [showToast]);
+  }, [queueCloudSync, showToast]);
 
   const setIsShuffle = useCallback((val) => {
     setIsShuffleState(val);
@@ -2211,6 +2457,13 @@ export function PlayerProvider({ children }) {
     } catch {
       // ignore storage errors
     }
+    queueCloudSync({
+      audioSettings: {
+        quality: valid,
+        volume: volumeRef.current,
+        audioFx: audioFxRef.current
+      }
+    });
 
     const activeTrack = currentTrackRef.current;
     const curQueue = queueRef.current || [];
@@ -2269,7 +2522,7 @@ export function PlayerProvider({ children }) {
         ? '160kbps AAC High'
         : '96kbps AAC Data Saver';
     showToast(`Streaming quality: ${label}`);
-  }, [isNative, persistLastSession, showToast]);
+  }, [isNative, persistLastSession, queueCloudSync, showToast]);
 
   const setRepeatMode = useCallback((mode) => {
     setRepeatModeState(mode);

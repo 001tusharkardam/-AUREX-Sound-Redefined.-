@@ -8,22 +8,25 @@ import {
   SlidersHorizontal,
   LogOut,
   ChevronDown,
-  Database
+  Database,
+  RefreshCw
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import { AurexAudio, isNativeAndroidAudio } from '../services/nativeAudio';
 
 export default function Navbar() {
-  const { user, logout } = useAuth();
+  const { user, logout, refreshCloudProfile } = useAuth();
   const {
     searchQuery,
     handleSearch,
     audioQuality,
     likedTracks,
     userPlaylists,
+    history,
     setIsAudioStudioOpen,
-    pausePlayback
+    pausePlayback,
+    showToast
   } = usePlayer();
   const [localQuery, setLocalQuery] = useState(searchQuery);
   const [isFocused, setIsFocused] = useState(false);
@@ -31,6 +34,7 @@ export default function Navbar() {
   const [speechTranscript, setSpeechTranscript] = useState('');
   const [voiceNotice, setVoiceNotice] = useState('');
   const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const [isSyncingNow, setIsSyncingNow] = useState(false);
 
   const searchInputRef = useRef(null);
   const navRightRef = useRef(null);
@@ -361,14 +365,29 @@ export default function Navbar() {
               <div className="dropdown-divider" />
 
               <div className="dropdown-info-item">
-                <span className="plan-label">Cloud Sync</span>
+                <span className="plan-label">All Devices Sync</span>
                 <span className="plan-value gold-text" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                   <Database size={11} />
-                  <span>{likedTracks.length} Liked • {userPlaylists.length} Lists</span>
+                  <span>{likedTracks.length} Liked • {userPlaylists.length} Lists • {history.length} Played</span>
                 </span>
               </div>
 
               <div className="dropdown-menu-links">
+                <button
+                  type="button"
+                  className="dropdown-link-btn"
+                  disabled={isSyncingNow}
+                  onClick={async () => {
+                    setIsSyncingNow(true);
+                    await refreshCloudProfile({ force: true });
+                    setIsSyncingNow(false);
+                    setShowProfileMenu(false);
+                    if (showToast) showToast('Account data synced across all devices');
+                  }}
+                >
+                  <RefreshCw size={15} />
+                  <span>{isSyncingNow ? 'Syncing Devices...' : 'Sync Devices Now'}</span>
+                </button>
                 <button
                   type="button"
                   className="dropdown-link-btn"

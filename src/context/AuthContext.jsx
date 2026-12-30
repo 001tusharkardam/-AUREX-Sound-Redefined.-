@@ -11,8 +11,44 @@ const AuthContext = createContext();
 
 const AUTH_STORAGE = {
   TOKEN: 'aurex_auth_token',
-  USER: 'aurex_auth_user'
+  USER: 'aurex_auth_user',
+  OWNER_ID: 'fm_v2_owner_id',
+  USER_CACHE_KEYS: [
+    'fm_v2_history',
+    'fm_v2_liked',
+    'fm_v2_playlists',
+    'fm_v2_last_session'
+  ]
 };
+
+const CLOUD_PULL_THROTTLE_MS = 3500;
+const CLOUD_POLL_INTERVAL_MS = 10000;
+
+function clearUserPlaybackCache() {
+  try {
+    localStorage.removeItem(AUTH_STORAGE.OWNER_ID);
+    for (const key of AUTH_STORAGE.USER_CACHE_KEYS) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function isolateOwnerPlaybackCache(nextUserId) {
+  if (!nextUserId) return;
+  try {
+    const existingOwner = localStorage.getItem(AUTH_STORAGE.OWNER_ID);
+    if (existingOwner && existingOwner !== nextUserId) {
+      for (const key of AUTH_STORAGE.USER_CACHE_KEYS) {
+        localStorage.removeItem(key);
+      }
+    }
+    localStorage.setItem(AUTH_STORAGE.OWNER_ID, nextUserId);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readStoredUser() {
   try {
@@ -41,11 +77,25 @@ export function AuthProvider({ children }) {
   });
 
   const tokenRef = useRef(token);
+  const syncVersionRef = useRef(Number(user?.syncVersion) || 0);
+  const inFlightPushCountRef = useRef(0);
+  const mutationSeqRef = useRef(0);
+  const isPullingRef = useRef(false);
+  const lastPullAtRef = useRef(0);
+
   useEffect(() => {
     tokenRef.current = token;
   }, [token]);
 
   const persistSession = useCallback((nextToken, nextUser) => {
+    if (nextToken && nextUser) {
+      isolateOwnerPlaybackCache(nextUser.id);
+      syncVersionRef.current = Number(nextUser.syncVersion) || 0;
+    } else {
+      syncVersionRef.current = 0;
+      clearUserPlaybackCache();
+    }
+
     setToken(nextToken || '');
     setUser(nextUser || null);
     tokenRef.current = nextToken || '';
@@ -61,6 +111,45 @@ export function AuthProvider({ children }) {
       // ignore storage errors
     }
   }, []);
+
+  const refreshCloudProfile = useCallback(async ({ force = false } = {}) => {
+    const activeToken = tokenRef.current;
+    if (!activeToken) return null;
+    if (inFlightPushCountRef.current > 0 || isPullingRef.current) return null;
+
+    const now = Date.now();
+    if (!force && now - lastPullAtRef.current < CLOUD_PULL_THROTTLE_MS) {
+      return null;
+    }
+    lastPullAtRef.current = now;
+    isPullingRef.current = true;
+    const seqAtStart = mutationSeqRef.current;
+
+    try {
+      const sinceParam = force ? null : syncVersionRef.current;
+      const res = await fetchCurrentUserApi(activeToken, sinceParam);
+      if (res?.unchanged) {
+        if (Number.isFinite(Number(res.syncVersion))) {
+          syncVersionRef.current = Number(res.syncVersion);
+        }
+        return null;
+      }
+      if (res?.user) {
+        if (inFlightPushCountRef.current === 0 && mutationSeqRef.current === seqAtStart) {
+          persistSession(activeToken, res.user);
+        }
+        return res.user;
+      }
+      return null;
+    } catch (err) {
+      if (err?.status === 401 && tokenRef.current === activeToken) {
+        persistSession('', null);
+      }
+      return null;
+    } finally {
+      isPullingRef.current = false;
+    }
+  }, [persistSession]);
 
   // Revalidate saved session against MongoDB Atlas on app launch
   useEffect(() => {
@@ -95,6 +184,43 @@ export function AuthProvider({ children }) {
     };
   }, [persistSession]);
 
+  // Keep same ID synchronized automatically across Phone APK & Web devices
+  useEffect(() => {
+    if (!token || !user?.id) return;
+
+    const triggerPull = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      refreshCloudProfile({ force: false });
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshCloudProfile({ force: false });
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', triggerPull);
+      window.addEventListener('online', triggerPull);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+
+    const pollTimer = setInterval(triggerPull, CLOUD_POLL_INTERVAL_MS);
+
+    return () => {
+      clearInterval(pollTimer);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', triggerPull);
+        window.removeEventListener('online', triggerPull);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+    };
+  }, [token, user?.id, refreshCloudProfile]);
+
   const requestEmailOtp = useCallback(async ({ email, purpose, name, password }) => {
     return requestOtpApi({ email, purpose, name, password });
   }, []);
@@ -117,25 +243,49 @@ export function AuthProvider({ children }) {
 
   const syncCloudLibrary = useCallback(async (payload) => {
     const activeToken = tokenRef.current;
-    if (!activeToken) return;
+    if (!activeToken || !payload || typeof payload !== 'object') return null;
+
+    const mySeq = ++mutationSeqRef.current;
+    inFlightPushCountRef.current += 1;
     try {
-      await syncCloudLibraryApi(activeToken, payload);
-      setUser((prev) => {
-        if (!prev) return prev;
-        const nextUser = { ...prev, ...payload };
+      const res = await syncCloudLibraryApi(activeToken, payload);
+      if (Number.isFinite(Number(res?.syncVersion))) {
+        syncVersionRef.current = Math.max(syncVersionRef.current, Number(res.syncVersion));
+      }
+      if (res?.user && mutationSeqRef.current === mySeq && tokenRef.current === activeToken) {
+        setUser(res.user);
         try {
-          localStorage.setItem(AUTH_STORAGE.USER, JSON.stringify(nextUser));
+          localStorage.setItem(AUTH_STORAGE.USER, JSON.stringify(res.user));
         } catch {
           // ignore
         }
-        return nextUser;
-      });
+      } else {
+        setUser((prev) => {
+          if (!prev) return prev;
+          const nextUser = {
+            ...prev,
+            ...payload,
+            syncVersion: Math.max(Number(prev.syncVersion) || 0, syncVersionRef.current)
+          };
+          try {
+            localStorage.setItem(AUTH_STORAGE.USER, JSON.stringify(nextUser));
+          } catch {
+            // ignore
+          }
+          return nextUser;
+        });
+      }
+      return res;
     } catch {
       // ignore transient offline sync error; localStorage retains changes
+      return null;
+    } finally {
+      inFlightPushCountRef.current = Math.max(0, inFlightPushCountRef.current - 1);
     }
   }, []);
 
   const logout = useCallback(() => {
+    mutationSeqRef.current += 1;
     persistSession('', null);
   }, [persistSession]);
 
@@ -148,6 +298,7 @@ export function AuthProvider({ children }) {
     verifyEmailOtp,
     loginWithPassword,
     syncCloudLibrary,
+    refreshCloudProfile,
     logout
   }), [
     user,
@@ -157,6 +308,7 @@ export function AuthProvider({ children }) {
     verifyEmailOtp,
     loginWithPassword,
     syncCloudLibrary,
+    refreshCloudProfile,
     logout
   ]);
 

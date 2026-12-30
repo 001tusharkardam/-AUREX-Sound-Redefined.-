@@ -151,6 +151,10 @@ public class AurexAudioPlugin extends Plugin {
         stopTicker();
         if (mediaController != null) {
             mediaController.removeListener(playerListener);
+            try {
+                mediaController.release();
+            } catch (Exception ignored) {
+            }
             mediaController = null;
         }
         if (controllerFuture != null) {

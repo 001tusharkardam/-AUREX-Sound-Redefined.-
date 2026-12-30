@@ -1,5 +1,6 @@
 package com.aurex.music;
 
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
@@ -57,6 +58,7 @@ public class AurexPlaybackService extends MediaSessionService {
     private MediaSession mediaSession;
     private int consecutiveErrorCount = 0;
     private String lastDowngradedUri = null;
+    private volatile boolean isTaskRemoved = false;
 
     // Native Android AudioFx instances bound to ExoPlayer's live audioSessionId
     private Equalizer equalizer;
@@ -68,6 +70,17 @@ public class AurexPlaybackService extends MediaSessionService {
     private final float[] eqBandGainsDb = new float[]{0f, 0f, 0f, 0f, 0f};
     private int bassBoostPct = 0;
     private boolean loudnessNorm = false;
+
+    private static synchronized void releaseCache() {
+        if (sharedCache != null) {
+            try {
+                sharedCache.release();
+            } catch (Exception e) {
+                Log.w(TAG, "Failed releasing media cache", e);
+            }
+            sharedCache = null;
+        }
+    }
 
     private static synchronized SimpleCache getOrCreateCache(@NonNull Context context) {
         if (sharedCache == null) {
@@ -406,15 +419,77 @@ public class AurexPlaybackService extends MediaSessionService {
     }
 
     @Override
-    public void onTaskRemoved(@Nullable Intent rootIntent) {
-        Player activePlayer = mediaSession != null ? mediaSession.getPlayer() : null;
-        if (activePlayer == null
-                || !activePlayer.getPlayWhenReady()
-                || player == null
-                || activePlayer.getMediaItemCount() == 0
-                || activePlayer.getPlaybackState() == Player.STATE_ENDED) {
-            stopSelf();
+    public int onStartCommand(@Nullable Intent intent, int flags, int startId) {
+        if (isTaskRemoved || intent == null) {
+            stopSelf(startId);
+            return START_NOT_STICKY;
         }
+        super.onStartCommand(intent, flags, startId);
+        // Never sticky-restart playback service in the background after app removal or process kill
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(@Nullable Intent rootIntent) {
+        if (isTaskRemoved) {
+            return;
+        }
+        isTaskRemoved = true;
+        Log.i(TAG, "Task removed from Recent Apps — stopping playback, notification, and process");
+
+        try {
+            pauseAllPlayersAndStopSelf();
+        } catch (Exception e) {
+            Log.w(TAG, "pauseAllPlayersAndStopSelf warning on task removal", e);
+        }
+
+        if (player != null) {
+            try {
+                player.setPlayWhenReady(false);
+                player.pause();
+                player.stop();
+                player.clearMediaItems();
+            } catch (Exception e) {
+                Log.w(TAG, "Error stopping ExoPlayer on task removal", e);
+            }
+        }
+
+        releaseAudioEffects();
+
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (Exception ignored) {
+        }
+
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancelAll();
+            }
+        } catch (Exception ignored) {
+        }
+
+        if (mediaSession != null) {
+            try {
+                removeSession(mediaSession);
+            } catch (Exception ignored) {
+            }
+            try {
+                Player sessionPlayer = mediaSession.getPlayer();
+                sessionPlayer.release();
+                mediaSession.release();
+            } catch (Exception e) {
+                Log.w(TAG, "Error releasing MediaSession on task removal", e);
+            }
+            mediaSession = null;
+        }
+        player = null;
+
+        releaseCache();
+        stopSelf();
+
+        // Ensure associated OS process & WebView background threads terminate immediately
+        android.os.Process.killProcess(android.os.Process.myPid());
     }
 
     @Override
