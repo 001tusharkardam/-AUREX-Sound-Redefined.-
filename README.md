@@ -1,4 +1,4 @@
-# 🎵 Flipkart Music (VIP Studio Audio)
+# AUREX — Sound. Redefined. 🎧✨
 
 A modern, high-fidelity music streaming web application inspired by Spotify and YouTube Music, featuring real-time JioSaavn audio streaming, smooth seeking controls, verified email OTP authentication, and role-based authorization.
 
