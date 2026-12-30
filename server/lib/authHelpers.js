@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 
 const ALLOWED_ORIGINS = [
+  'https://aurex-sound.vercel.app',
   'https://flipkart-music.vercel.app',
   'https://localhost',
   'http://localhost',

@@ -1,6 +1,6 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 
-const NATIVE_API_ORIGIN = 'https://flipkart-music.vercel.app';
+const NATIVE_API_ORIGIN = 'https://aurex-sound.vercel.app';
 
 function resolveApiUrl(path) {
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
