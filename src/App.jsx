@@ -12,9 +12,19 @@ import PlayerBar from './components/PlayerBar';
 import ExpandedPlayer from './components/ExpandedPlayer';
 import AudioStudioModal from './components/AudioStudioModal';
 import HomeFeed from './components/HomeFeed';
-import { LOCAL_CATALOG, CURATED_PLAYLISTS, NEW_ALBUM_RELEASES } from './services/localCatalog';
-import { Heart, History, Library, Compass, Disc, Play, Trash2, CheckCircle2 } from 'lucide-react';
+import { Heart, History, Library, Compass, Disc, Play, Trash2, CheckCircle2, Search } from 'lucide-react';
 import './App.css';
+
+const EXPLORE_CATEGORIES = [
+  { label: 'Bollywood Romantic', sub: 'Melodies & love songs', query: 'Bollywood Romantic hits', accent: '#ff0033' },
+  { label: 'Punjabi Hits', sub: 'Pop, hip-hop & bass', query: 'Punjabi hits', accent: '#e11d48' },
+  { label: 'Indie & Lo-Fi', sub: 'Chill, acoustic & late night', query: 'Indie Lo-Fi Hindi', accent: '#3ea6ff' },
+  { label: 'Global Pop', sub: 'International chart hits', query: 'Global Pop hits', accent: '#6366f1' },
+  { label: 'Hip-Hop & Rap', sub: 'Desi & global bars', query: 'Desi Hip Hop Rap', accent: '#10b981' },
+  { label: 'Workout Energy', sub: 'High-tempo gym fuel', query: 'Workout gym beats', accent: '#f43f5e' },
+  { label: '90s & Classics', sub: 'Evergreen favorites', query: '90s Bollywood hits', accent: '#8b5cf6' },
+  { label: 'Sufi & Soul', sub: 'Calm & spiritual vocals', query: 'Sufi soul songs', accent: '#06b6d4' }
+];
 
 function MainContent() {
   const {
@@ -28,7 +38,8 @@ function MainContent() {
     userPlaylists,
     toastMessage,
     playTrack,
-    clearHistory
+    clearHistory,
+    handleSearch
   } = usePlayer();
 
   const [currentNav, setCurrentNav] = useState('home');
@@ -37,15 +48,10 @@ function MainContent() {
   const { topResult, songs, albums, artists, playlists } = searchResults;
   const hasSearch = searchQuery && searchQuery.trim().length > 0;
 
-  // Resolve selected playlist (custom user playlist OR curated playlist)
-  const selectedPlaylist = [...userPlaylists, ...CURATED_PLAYLISTS].find(
+  // Resolve selected custom user playlist
+  const selectedPlaylist = userPlaylists.find(
     p => p.id === activePlaylistId
   );
-
-  const openPlaylistView = (plId) => {
-    setActivePlaylistId(plId);
-    setCurrentNav('playlist');
-  };
 
   return (
     <div className="app-layout">
@@ -106,16 +112,31 @@ function MainContent() {
             </div>
           ) : (
             <>
-              {currentNav === 'home' && <HomeFeed onOpenPlaylist={openPlaylistView} />}
+              {currentNav === 'home' && <HomeFeed />}
 
               {currentNav === 'explore' && (
                 <div className="nav-page-view">
                   <div className="page-header">
                     <Compass size={28} className="page-icon" />
-                    <h1 className="page-title">Explore Trending Music</h1>
+                    <h1 className="page-title">Explore Moods &amp; Genres</h1>
                   </div>
-                  <GridSection items={NEW_ALBUM_RELEASES} type="albums" title="New Album Releases" />
-                  <SongList songs={LOCAL_CATALOG} title="India & Global Top Studio Hits" />
+                  <div className="ytm-explore-grid">
+                    {EXPLORE_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.label}
+                        type="button"
+                        className="ytm-explore-card"
+                        style={{ borderLeftColor: cat.accent }}
+                        onClick={() => handleSearch(cat.query)}
+                      >
+                        <div className="ytm-explore-card-text">
+                          <span className="ytm-explore-card-title">{cat.label}</span>
+                          <span className="ytm-explore-card-sub">{cat.sub}</span>
+                        </div>
+                        <Search size={16} className="ytm-explore-card-icon" />
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -125,17 +146,23 @@ function MainContent() {
                     <Library size={28} className="page-icon" />
                     <h1 className="page-title">My Music Library</h1>
                   </div>
-                  <GridSection
-                    items={[...userPlaylists.map(p => ({
-                      id: p.id,
-                      title: p.name,
-                      description: `${p.songs.length} custom tracks`,
-                      artwork: p.songs[0]?.artwork,
-                      songs: p.songs
-                    })), ...CURATED_PLAYLISTS]}
-                    type="playlists"
-                    title="Your Playlists & Saved Collections"
-                  />
+                  {userPlaylists.length > 0 ? (
+                    <GridSection
+                      items={userPlaylists.map(p => ({
+                        id: p.id,
+                        title: p.name,
+                        description: `${p.songs.length} songs`,
+                        artwork: p.songs[0]?.artwork,
+                        songs: p.songs
+                      }))}
+                      type="playlists"
+                      title="Your Playlists"
+                    />
+                  ) : (
+                    <div className="empty-state">
+                      <p>No custom playlists yet. Create a playlist from the sidebar or like songs to save your own music!</p>
+                    </div>
+                  )}
                   {queue.length > 0 ? (
                     <SongList
                       songs={queue}
@@ -257,7 +284,7 @@ function MainContent() {
       {/* Live Action Toast Banner */}
       {toastMessage && (
         <div className="app-toast-banner glass-panel">
-          <CheckCircle2 size={16} color="var(--flipkart-yellow)" />
+          <CheckCircle2 size={16} color="#ff0033" />
           <span>{toastMessage}</span>
         </div>
       )}
@@ -270,28 +297,17 @@ function MainContent() {
 }
 
 function AppShell() {
-  const { isAuthenticated, isAuthChecking } = useAuth();
-
-  if (isAuthChecking) {
-    return (
-      <div className="auth-boot-screen">
-        <div className="logo-icon aurex-logo-icon" style={{ width: 54, height: 54 }}>
-          <img src="/aurex-logo.png" alt="AUREX" className="logo-brand-img" />
-        </div>
-        <span className="brand-aurex" style={{ fontSize: 20 }}>A U R E X</span>
-        <span className="brand-tagline">SOUND. REDEFINED.</span>
-      </div>
-    );
-  }
-
-  if (!isAuthenticated) {
-    return <AuthPortal />;
-  }
+  const { isAuthenticated, isAuthModalOpen, authModalMode, closeAuthModal } = useAuth();
 
   return (
-    <PlayerProvider>
-      <MainContent />
-    </PlayerProvider>
+    <>
+      <PlayerProvider>
+        <MainContent />
+      </PlayerProvider>
+      {!isAuthenticated && isAuthModalOpen && (
+        <AuthPortal key={authModalMode} onClose={closeAuthModal} initialMode={authModalMode} />
+      )}
+    </>
   );
 }
 

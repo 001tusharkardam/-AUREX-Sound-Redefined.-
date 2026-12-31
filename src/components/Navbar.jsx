@@ -9,18 +9,20 @@ import {
   LogOut,
   ChevronDown,
   Database,
-  RefreshCw
+  RefreshCw,
+  User
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import { AurexAudio, isNativeAndroidAudio } from '../services/nativeAudio';
 
 export default function Navbar() {
-  const { user, logout, refreshCloudProfile } = useAuth();
+  const { user, isAuthenticated, openAuthModal, logout, refreshCloudProfile } = useAuth();
   const {
     searchQuery,
     handleSearch,
     audioQuality,
+    audioFx,
     likedTracks,
     userPlaylists,
     history,
@@ -334,86 +336,108 @@ export default function Navbar() {
         </div>
       </div>
 
-      {/* Right: User Account Profile & Audio Settings */}
+      {/* Right: Audio Settings & Optional Account Profile / Sign In */}
       <div className="nav-right" ref={navRightRef}>
-        <div className="profile-container">
-          <button
-            type="button"
-            className="user-profile-badge"
-            onClick={() => setShowProfileMenu(!showProfileMenu)}
-            title={user?.email || 'Account'}
-          >
-            <div className="user-avatar-initials">{initials}</div>
-            <span className="user-name-abbr">{firstName}</span>
-            <ChevronDown size={14} color="var(--text-secondary)" />
-          </button>
+        <button
+          type="button"
+          className={`icon-btn nav-eq-btn ${audioFx?.eqEnabled || audioFx?.loudnessNorm ? 'active-nav-btn' : ''}`}
+          onClick={() => setIsAudioStudioOpen(true)}
+          title={`Studio Audio (${audioQuality}) & Equalizer`}
+          aria-label="Studio Audio & Equalizer"
+        >
+          <SlidersHorizontal size={19} />
+        </button>
 
-          {showProfileMenu && (
-            <div className="profile-dropdown glass-panel">
-              <div className="dropdown-user-header">
-                <div className="user-avatar-initials lg">{initials}</div>
-                <div className="dropdown-meta">
-                  <span className="dropdown-name">{user?.name || 'AUREX Member'}</span>
-                  <span className="dropdown-email">{user?.email || ''}</span>
-                  <div className="verified-badge-row">
-                    <CheckCircle2 size={12} />
-                    <span>Verified Account</span>
+        {isAuthenticated ? (
+          <div className="profile-container">
+            <button
+              type="button"
+              className="user-profile-badge"
+              onClick={() => setShowProfileMenu(!showProfileMenu)}
+              title={user?.email || 'Account'}
+            >
+              <div className="user-avatar-initials">{initials}</div>
+              <span className="user-name-abbr">{firstName}</span>
+              <ChevronDown size={14} color="var(--text-secondary)" />
+            </button>
+
+            {showProfileMenu && (
+              <div className="profile-dropdown glass-panel">
+                <div className="dropdown-user-header">
+                  <div className="user-avatar-initials lg">{initials}</div>
+                  <div className="dropdown-meta">
+                    <span className="dropdown-name">{user?.name || 'AUREX Member'}</span>
+                    <span className="dropdown-email">{user?.email || ''}</span>
+                    <div className="verified-badge-row">
+                      <CheckCircle2 size={12} />
+                      <span>Verified Account</span>
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              <div className="dropdown-divider" />
+                <div className="dropdown-divider" />
 
-              <div className="dropdown-info-item">
-                <span className="plan-label">All Devices Sync</span>
-                <span className="plan-value gold-text" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <Database size={11} />
-                  <span>{likedTracks.length} Liked • {userPlaylists.length} Lists • {history.length} Played</span>
-                </span>
-              </div>
+                <div className="dropdown-info-item">
+                  <span className="plan-label">All Devices Sync</span>
+                  <span className="plan-value accent-text" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Database size={11} />
+                    <span>{likedTracks.length} Liked • {userPlaylists.length} Lists • {history.length} Played</span>
+                  </span>
+                </div>
 
-              <div className="dropdown-menu-links">
+                <div className="dropdown-menu-links">
+                  <button
+                    type="button"
+                    className="dropdown-link-btn"
+                    disabled={isSyncingNow}
+                    onClick={async () => {
+                      setIsSyncingNow(true);
+                      await refreshCloudProfile({ force: true });
+                      setIsSyncingNow(false);
+                      setShowProfileMenu(false);
+                      if (showToast) showToast('Account data synced across all devices');
+                    }}
+                  >
+                    <RefreshCw size={15} />
+                    <span>{isSyncingNow ? 'Syncing Devices...' : 'Sync Devices Now'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="dropdown-link-btn"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      setIsAudioStudioOpen(true);
+                    }}
+                  >
+                    <SlidersHorizontal size={15} />
+                    <span>Studio Audio ({audioQuality}) &amp; EQ</span>
+                  </button>
+                </div>
+
+                <div className="dropdown-divider" />
+
                 <button
                   type="button"
-                  className="dropdown-link-btn"
-                  disabled={isSyncingNow}
-                  onClick={async () => {
-                    setIsSyncingNow(true);
-                    await refreshCloudProfile({ force: true });
-                    setIsSyncingNow(false);
-                    setShowProfileMenu(false);
-                    if (showToast) showToast('Account data synced across all devices');
-                  }}
+                  className="dropdown-logout-btn"
+                  onClick={handleLogout}
                 >
-                  <RefreshCw size={15} />
-                  <span>{isSyncingNow ? 'Syncing Devices...' : 'Sync Devices Now'}</span>
-                </button>
-                <button
-                  type="button"
-                  className="dropdown-link-btn"
-                  onClick={() => {
-                    setShowProfileMenu(false);
-                    setIsAudioStudioOpen(true);
-                  }}
-                >
-                  <SlidersHorizontal size={15} />
-                  <span>Studio Audio ({audioQuality}) &amp; EQ</span>
+                  <LogOut size={15} />
+                  <span>Sign Out</span>
                 </button>
               </div>
-
-              <div className="dropdown-divider" />
-
-              <button
-                type="button"
-                className="dropdown-logout-btn"
-                onClick={handleLogout}
-              >
-                <LogOut size={15} />
-                <span>Sign Out</span>
-              </button>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="ytm-signin-pill-btn"
+            onClick={() => openAuthModal('signin')}
+            title="Sign in or create account (Optional)"
+          >
+            <User size={15} />
+            <span>Sign in</span>
+          </button>
+        )}
       </div>
 
       {/* Real Web Speech Voice Search Active Modal */}
@@ -435,7 +459,7 @@ export default function Navbar() {
             </button>
 
             <div className="voice-pulse-ring">
-              <div className="voice-mic-active glow-yellow">
+              <div className="voice-mic-active glow-accent">
                 <Mic size={36} />
               </div>
             </div>

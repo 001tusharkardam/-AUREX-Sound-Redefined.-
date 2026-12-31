@@ -6,21 +6,20 @@ import {
   Eye,
   EyeOff,
   ShieldCheck,
-  Database,
-  Sparkles,
   ArrowRight,
   RotateCw,
   AlertCircle,
   CheckCircle2,
-  KeyRound
+  KeyRound,
+  X
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
-export default function AuthPortal() {
+export default function AuthPortal({ onClose = null, initialMode = 'signin' }) {
   const { requestEmailOtp, verifyEmailOtp, loginWithPassword } = useAuth();
 
   // mode: 'signin' | 'signup' | 'reset'
-  const [mode, setMode] = useState('signin');
+  const [mode, setMode] = useState(initialMode || 'signin');
   // signInMethod: 'password' | 'otp'
   const [signInMethod, setSignInMethod] = useState('password');
   // step: 'form' | 'otp'
@@ -40,6 +39,15 @@ export default function AuthPortal() {
   const [statusMsg, setStatusMsg] = useState('');
 
   const otpRefs = useRef([]);
+
+  useEffect(() => {
+    if (!onClose) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   useEffect(() => {
     if (countdown <= 0) return;
@@ -203,11 +211,28 @@ export default function AuthPortal() {
         : 'Verify Your Email';
 
   return (
-    <div className="auth-portal-page">
+    <div
+      className={`auth-portal-page ${onClose ? 'auth-portal-modal-overlay' : ''}`}
+      onClick={onClose ? () => onClose() : undefined}
+      role={onClose ? 'dialog' : undefined}
+      aria-modal={onClose ? 'true' : undefined}
+      aria-label="AUREX Account Sign In"
+    >
       <div className="auth-ambient-blob blob-1" />
       <div className="auth-ambient-blob blob-2" />
 
-      <div className="auth-modal-card glass-panel">
+      <div className="auth-modal-card glass-panel" onClick={(e) => e.stopPropagation()}>
+        {onClose && (
+          <button
+            type="button"
+            className="auth-modal-close-btn"
+            onClick={onClose}
+            aria-label="Close sign in"
+            title="Continue without signing in"
+          >
+            <X size={20} />
+          </button>
+        )}
         {/* Brand Header */}
         <div className="auth-brand-header">
           <div className="auth-logo-badge">
@@ -403,7 +428,7 @@ export default function AuthPortal() {
           <div className="otp-verification-container">
             <div className="otp-icon-header">
               <div className="shield-icon-circle">
-                <ShieldCheck size={30} className="shield-gold" />
+                <ShieldCheck size={30} className="shield-accent" />
               </div>
               <h2 className="otp-title">{otpTitle}</h2>
               <p className="otp-subtitle">
@@ -497,21 +522,16 @@ export default function AuthPortal() {
           </div>
         )}
 
-        {/* Authentic Backend Guarantees */}
-        <div className="auth-card-footer">
-          <div className="auth-footer-item">
-            <Mail size={13} className="footer-icon" />
-            <span>Real Email OTP</span>
-          </div>
-          <div className="auth-footer-item">
-            <Database size={13} className="footer-icon" />
-            <span>MongoDB Atlas</span>
-          </div>
-          <div className="auth-footer-item">
-            <Sparkles size={13} className="footer-icon" />
-            <span>320kbps Studio</span>
-          </div>
-        </div>
+        {/* Optional Guest Continue Action */}
+        {onClose && (
+          <button
+            type="button"
+            className="auth-guest-skip-btn"
+            onClick={onClose}
+          >
+            Continue without signing in
+          </button>
+        )}
       </div>
     </div>
   );

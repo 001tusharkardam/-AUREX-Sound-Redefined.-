@@ -1,6 +1,6 @@
 import CryptoJS from 'crypto-js';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
-import { LOCAL_CATALOG, NEW_ALBUM_RELEASES } from './localCatalog.js';
+import { LOCAL_CATALOG } from './localCatalog.js';
 
 const DEFAULT_ARTWORK = '/aurex-logo.png';
 
@@ -568,14 +568,6 @@ function processCategorizedResults(songs, query) {
       trackCount: `${Math.min(songs.length, 10)} Tracks`,
       searchTerm: primaryArtName,
       songs: songs.filter(s => s.artist.toLowerCase().includes(primaryArtName.toLowerCase())).slice(0, 10)
-    },
-    {
-      id: `search-pl-3`,
-      title: `Top Releases & Trending 2026`,
-      description: `Curated chart toppers in 320kbps Ultra HD`,
-      artwork: NEW_ALBUM_RELEASES[0]?.artwork || DEFAULT_ARTWORK,
-      trackCount: `${LOCAL_CATALOG.length} Tracks`,
-      songs: LOCAL_CATALOG.slice(0, 10)
     }
   ];
 

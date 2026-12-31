@@ -187,7 +187,7 @@ export default function PlayerBar() {
           onTouchEnd={handleSeekEnd}
           className="seek-slider"
           style={{
-            background: `linear-gradient(to right, #ff9f00 0%, #ff9f00 ${progressPercent}%, #333 ${progressPercent}%, #333 100%)`
+            background: `linear-gradient(to right, #ff0033 0%, #ff0033 ${progressPercent}%, rgba(255, 255, 255, 0.2) ${progressPercent}%, rgba(255, 255, 255, 0.2) 100%)`
           }}
         />
       </div>
@@ -271,7 +271,7 @@ export default function PlayerBar() {
             </button>
 
             <button
-              className={`play-pause-main glow-yellow ${isBuffering ? 'buffering-pulse' : ''}`}
+              className={`play-pause-main ${isBuffering ? 'buffering-pulse' : ''}`}
               onClick={togglePlay}
               title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
             >
@@ -412,7 +412,7 @@ export default function PlayerBar() {
               onChange={(e) => setVolumeLevel(parseFloat(e.target.value))}
               className="volume-slider"
               style={{
-                background: `linear-gradient(to right, #ff9f00 0%, #ff9f00 ${(isMuted ? 0 : volume) * 100}%, #333 ${(isMuted ? 0 : volume) * 100}%, #333 100%)`
+                background: `linear-gradient(to right, #ffffff 0%, #ffffff ${(isMuted ? 0 : volume) * 100}%, rgba(255, 255, 255, 0.25) ${(isMuted ? 0 : volume) * 100}%, rgba(255, 255, 255, 0.25) 100%)`
               }}
             />
           </div>

@@ -64,7 +64,7 @@ export default function GridSection({ items, type = 'albums', title = 'Albums' }
                     className="card-thumb"
                   />
                   <div className="card-play-overlay">
-                    <button className="grid-play-btn glow-yellow">
+                    <button className="grid-play-btn">
                       <Play size={22} fill="currentColor" className="play-icon-offset" />
                     </button>
                   </div>
@@ -92,7 +92,7 @@ export default function GridSection({ items, type = 'albums', title = 'Albums' }
                   className="card-thumb"
                 />
                 <div className="card-play-overlay">
-                  <button className="grid-play-btn glow-yellow">
+                  <button className="grid-play-btn">
                     <Play size={22} fill="currentColor" className="play-icon-offset" />
                   </button>
                 </div>

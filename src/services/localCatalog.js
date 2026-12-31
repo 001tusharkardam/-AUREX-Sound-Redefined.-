@@ -556,7 +556,7 @@ export const DAILY_MIXES = [
     title: 'Daily Mix 1 (Bollywood Romance)',
     subtitle: 'Arijit Singh, Pritam, Sachin-Jigar, Mithoon',
     artwork: 'https://c.saavncdn.com/423/Arijit-Singh-All-Time-Best-Hindi-Hit-Love-Songs-Collection-Hindi-2026-20261008160834-500x500.jpg',
-    accentColor: '#ff9f00',
+    accentColor: '#ff0033',
     tracks: [LOCAL_CATALOG[0], LOCAL_CATALOG[17], LOCAL_CATALOG[10], LOCAL_CATALOG[20], LOCAL_CATALOG[18], LOCAL_CATALOG[19], LOCAL_CATALOG[11], LOCAL_CATALOG[16]]
   },
   {

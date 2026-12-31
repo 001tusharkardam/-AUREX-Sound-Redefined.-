@@ -199,6 +199,7 @@ export function PlayerProvider({ children }) {
   const lastCloudPositionSyncAtRef = useRef(0);
   const lastAppliedCloudVersionRef = useRef(-1);
   const didFirstMigrationCheckRef = useRef(false);
+  const prevAuthUidRef = useRef(authUser?.id || null);
 
   const flushCloudSync = useCallback(() => {
     if (cloudSyncTimerRef.current) {
@@ -232,8 +233,36 @@ export function PlayerProvider({ children }) {
 
   // Authoritative multi-device MongoDB Atlas sync & live cross-device updates
   useEffect(() => {
+    const prevUid = prevAuthUidRef.current;
     const uid = authUser?.id || null;
-    if (!uid) return;
+    prevAuthUidRef.current = uid;
+
+    if (!uid) {
+      if (prevUid) {
+        if (cloudSyncTimerRef.current) {
+          clearTimeout(cloudSyncTimerRef.current);
+          cloudSyncTimerRef.current = null;
+        }
+        pendingCloudPatchRef.current = {};
+        lastAppliedCloudVersionRef.current = -1;
+        didFirstMigrationCheckRef.current = false;
+        queueMicrotask(() => {
+          setLikedTracks([]);
+          likedTracksRef.current = [];
+          setUserPlaylists([]);
+          userPlaylistsRef.current = [];
+          setHistory([]);
+          historyRef.current = [];
+        });
+      }
+      return;
+    }
+
+    if (prevUid && prevUid !== uid) {
+      pendingCloudPatchRef.current = {};
+      lastAppliedCloudVersionRef.current = -1;
+      didFirstMigrationCheckRef.current = false;
+    }
 
     try {
       localStorage.setItem(STORAGE_KEYS.OWNER_ID, uid);
@@ -725,7 +754,7 @@ export function PlayerProvider({ children }) {
   const syncMediaSessionMetadata = useCallback((track, stateOverride = null) => {
     if (typeof window === 'undefined' || !('mediaSession' in navigator) || !track) return;
     try {
-      const artUrl = track.artwork || LOCAL_CATALOG[0]?.artwork || '';
+      const artUrl = track.artwork || '/aurex-logo.png';
       const mimeType = getArtworkMimeType(artUrl);
       const artworkList = artUrl
         ? [
@@ -889,7 +918,7 @@ export function PlayerProvider({ children }) {
             title: state.title,
             artist: state.artist || 'AUREX',
             album: state.album || 'AUREX',
-            artwork: state.artwork || LOCAL_CATALOG[0]?.artwork || '',
+            artwork: state.artwork || '/aurex-logo.png',
             audioUrl: ''
           };
         }

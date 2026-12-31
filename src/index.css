@@ -2,22 +2,26 @@
 
 :root {
   --bg-dark: #030303;
-  --bg-surface: #0f0f0f;
+  --bg-surface: #030303;
+  --bg-elevated: #121212;
   --bg-card: #181818;
   --bg-hover: #272727;
-  --bg-active: #383838;
-  
-  --flipkart-yellow: #ff9f00;
-  --flipkart-blue: #2874f0;
-  --flipkart-yellow-glow: rgba(255, 159, 0, 0.25);
-  
+  --bg-active: #272727;
+
+  --ytm-red: #ff0033;
+  --ytm-red-hover: #ff1f4b;
+  --ytm-red-soft: rgba(255, 0, 51, 0.16);
+  --ytm-red-glow: rgba(255, 0, 51, 0.28);
+  --ytm-white: #ffffff;
+  --ytm-blue: #3ea6ff;
+
   --text-primary: #ffffff;
   --text-secondary: #aaaaaa;
   --text-muted: #717171;
 
   --border-subtle: rgba(255, 255, 255, 0.1);
-  --glass-bg: rgba(18, 18, 18, 0.85);
-  
+  --glass-bg: rgba(18, 18, 18, 0.88);
+
   --font-main: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --player-height: 80px;
   --navbar-height: 64px;
@@ -52,12 +56,12 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #333333;
+  background: #2f2f2f;
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #555555;
+  background: #4f4f4f;
 }
 
 /* Equalizer Bars Animation */
@@ -70,7 +74,7 @@ body {
 
 .eq-bar {
   width: 3px;
-  background-color: var(--flipkart-yellow);
+  background-color: var(--ytm-white);
   border-radius: 1px;
   animation: eqBounce 1s infinite ease-in-out alternate;
 }
@@ -88,12 +92,12 @@ body {
 /* Glassmorphism utility */
 .glass-panel {
   background: var(--glass-bg);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   border: 1px solid var(--border-subtle);
 }
 
-/* Glow Utility */
-.glow-yellow {
-  box-shadow: 0 0 20px var(--flipkart-yellow-glow);
+/* Accent Glow Utility */
+.glow-accent {
+  box-shadow: 0 0 22px var(--ytm-red-glow);
 }

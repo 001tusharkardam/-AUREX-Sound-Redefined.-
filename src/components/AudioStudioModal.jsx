@@ -126,7 +126,7 @@ export default function AudioStudioModal() {
                   >
                     <div className="quality-card-top">
                       <strong>{opt.label}</strong>
-                      {selected && <CheckCircle2 size={16} color="var(--flipkart-yellow)" />}
+                      {selected && <CheckCircle2 size={16} color="#ff0033" />}
                     </div>
                     <span>{opt.detail}</span>
                   </button>
@@ -139,7 +139,7 @@ export default function AudioStudioModal() {
           <div className="studio-section studio-switch-row">
             <div className="studio-switch-text">
               <div className="studio-switch-title">
-                <Volume2 size={16} color="var(--flipkart-yellow)" />
+                <Volume2 size={16} color="#ffffff" />
                 <strong>Volume Normalization</strong>
               </div>
               <span>Balances quiet &amp; loud songs with soft-peak protection</span>
@@ -222,7 +222,7 @@ export default function AudioStudioModal() {
                 onChange={(e) => handleBassChange(e.target.value)}
                 className="bass-slider"
                 style={{
-                  background: `linear-gradient(to right, #ff9f00 0%, #ff9f00 ${audioFx.bassBoost}%, #2e2e36 ${audioFx.bassBoost}%, #2e2e36 100%)`
+                  background: `linear-gradient(to right, #ff0033 0%, #ff0033 ${audioFx.bassBoost}%, #2e2e36 ${audioFx.bassBoost}%, #2e2e36 100%)`
                 }}
               />
             </div>

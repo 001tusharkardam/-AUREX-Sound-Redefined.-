@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Home, Compass, Library, History, Heart, PlusCircle, Radio, Disc, Trash2 } from 'lucide-react';
+import { Home, Compass, Library, History, Heart, PlusCircle, Radio, Disc, Trash2, LogIn } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
-import { CURATED_PLAYLISTS } from '../services/localCatalog';
 
 export default function Sidebar({ currentNav, setCurrentNav, activePlaylistId, setActivePlaylistId }) {
+  const { isAuthenticated, openAuthModal } = useAuth();
   const { searchQuery, handleSearch, userPlaylists, createPlaylist, deletePlaylist } = usePlayer();
   const [isCreating, setIsCreating] = useState(false);
   const [newPlName, setNewPlName] = useState('');
@@ -84,6 +85,10 @@ export default function Sidebar({ currentNav, setCurrentNav, activePlaylistId, s
         )}
 
         {/* Custom User Playlists */}
+        {userPlaylists.length === 0 && !isCreating && (
+          <p className="sidebar-empty-playlists">No playlists yet</p>
+        )}
+
         {userPlaylists.map((pl) => (
           <div
             key={pl.id}
@@ -94,7 +99,7 @@ export default function Sidebar({ currentNav, setCurrentNav, activePlaylistId, s
               if (searchQuery) handleSearch('');
             }}
           >
-            <Disc size={16} className="playlist-icon" color="var(--flipkart-yellow)" />
+            <Disc size={16} className="playlist-icon" color="var(--ytm-white)" />
             <div className="playlist-info" style={{ flex: 1, minWidth: 0 }}>
               <span className="playlist-name">{pl.name}</span>
               <span className="playlist-count">{pl.songs.length} songs</span>
@@ -112,34 +117,29 @@ export default function Sidebar({ currentNav, setCurrentNav, activePlaylistId, s
             </button>
           </div>
         ))}
-
-        {/* Curated Featured Playlists */}
-        {CURATED_PLAYLISTS.map((pl) => (
-          <button
-            key={pl.id}
-            className={`playlist-item ${currentNav === 'playlist' && activePlaylistId === pl.id && !searchQuery ? 'active-pl-item' : ''}`}
-            onClick={() => {
-              if (setActivePlaylistId) setActivePlaylistId(pl.id);
-              setCurrentNav('playlist');
-              if (searchQuery) handleSearch('');
-            }}
-          >
-            <Disc size={16} className="playlist-icon" />
-            <div className="playlist-info">
-              <span className="playlist-name">{pl.title}</span>
-              <span className="playlist-count">{pl.songs.length} VIP tracks</span>
-            </div>
-          </button>
-        ))}
       </div>
 
-      <div className="sidebar-footer glass-panel">
-        <Radio size={24} className="radio-icon" />
-        <div className="footer-text">
-          <span className="footer-title">A U R E X • Studio</span>
-          <span className="footer-sub">SOUND. REDEFINED. • 320kbps HD</span>
+      {isAuthenticated ? (
+        <div className="sidebar-footer glass-panel">
+          <Radio size={22} className="radio-icon" />
+          <div className="footer-text">
+            <span className="footer-title">A U R E X • Studio</span>
+            <span className="footer-sub">Cloud Sync Active • 320kbps</span>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="sidebar-footer sidebar-signin-card">
+          <p className="sidebar-signin-copy">Sign in to sync your likes &amp; playlists across devices.</p>
+          <button
+            type="button"
+            className="sidebar-signin-btn"
+            onClick={() => openAuthModal('signin')}
+          >
+            <LogIn size={14} />
+            <span>Sign in</span>
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

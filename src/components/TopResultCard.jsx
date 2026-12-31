@@ -36,7 +36,7 @@ export default function TopResultCard({ topResult }) {
             className="top-artwork"
           />
           <div className="play-overlay">
-            <button className="top-play-btn glow-yellow">
+            <button className="top-play-btn">
               {isCurrentPlaying ? <Pause size={28} fill="currentColor" /> : <Play size={28} fill="currentColor" className="play-icon-offset" />}
             </button>
           </div>

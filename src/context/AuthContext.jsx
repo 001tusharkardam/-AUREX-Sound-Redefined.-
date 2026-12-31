@@ -68,13 +68,9 @@ export function AuthProvider({ children }) {
     }
   });
   const [user, setUser] = useState(() => readStoredUser());
-  const [isAuthChecking, setIsAuthChecking] = useState(() => {
-    try {
-      return Boolean(localStorage.getItem(AUTH_STORAGE.TOKEN));
-    } catch {
-      return false;
-    }
-  });
+  const [isAuthChecking, setIsAuthChecking] = useState(false);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState('signin');
 
   const tokenRef = useRef(token);
   const syncVersionRef = useRef(Number(user?.syncVersion) || 0);
@@ -91,6 +87,7 @@ export function AuthProvider({ children }) {
     if (nextToken && nextUser) {
       isolateOwnerPlaybackCache(nextUser.id);
       syncVersionRef.current = Number(nextUser.syncVersion) || 0;
+      setIsAuthModalOpen(false);
     } else {
       syncVersionRef.current = 0;
       clearUserPlaybackCache();
@@ -284,6 +281,15 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
+  const openAuthModal = useCallback((initialMode = 'signin') => {
+    setAuthModalMode(initialMode === 'signup' || initialMode === 'reset' ? initialMode : 'signin');
+    setIsAuthModalOpen(true);
+  }, []);
+
+  const closeAuthModal = useCallback(() => {
+    setIsAuthModalOpen(false);
+  }, []);
+
   const logout = useCallback(() => {
     mutationSeqRef.current += 1;
     persistSession('', null);
@@ -294,6 +300,10 @@ export function AuthProvider({ children }) {
     token,
     isAuthenticated: Boolean(user && token),
     isAuthChecking,
+    isAuthModalOpen,
+    authModalMode,
+    openAuthModal,
+    closeAuthModal,
     requestEmailOtp,
     verifyEmailOtp,
     loginWithPassword,
@@ -304,6 +314,10 @@ export function AuthProvider({ children }) {
     user,
     token,
     isAuthChecking,
+    isAuthModalOpen,
+    authModalMode,
+    openAuthModal,
+    closeAuthModal,
     requestEmailOtp,
     verifyEmailOtp,
     loginWithPassword,
