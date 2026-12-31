@@ -1,6 +1,5 @@
 import CryptoJS from 'crypto-js';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
-import { LOCAL_CATALOG } from './localCatalog.js';
 import {
   YTM_WEB_REMIX_CLIENT,
   YTM_IOS_CLIENT,
@@ -756,14 +755,14 @@ export async function searchMusic(query, options = {}) {
     // Offline fallback below
   }
 
-  // 3. Offline Local Catalog match only (no 30s iTunes preview substitution)
-  const localMatches = LOCAL_CATALOG.filter(item =>
-    item.title.toLowerCase().includes(cacheKey) ||
-    item.artist.toLowerCase().includes(cacheKey) ||
-    item.album.toLowerCase().includes(cacheKey) ||
-    (item.genre || '').toLowerCase().includes(cacheKey)
-  );
-  return processCategorizedResults(localMatches, cleanTrimmed);
+  // 3. No hardcoded offline catalog fallback
+  return {
+    topResult: null,
+    songs: [],
+    albums: [],
+    artists: [],
+    playlists: []
+  };
 }
 
 export async function fetchSearchSuggestions(query, options = {}) {
@@ -899,50 +898,8 @@ function processCategorizedResults(songs, query) {
   };
 }
 
-// Instant offline/synchronous similarity scoring for local catalog tracks
-export function getInstantRelatedTracks(track, excludeSet = new Set()) {
-  if (!track) return [];
-  const trackArtist = getPrimaryArtist(track).toLowerCase();
-  const trackArtistsLower = (track.artist || '').toLowerCase();
-  const trackLang = (track.language || '').toLowerCase();
-  const trackGenre = (track.genre || '').toLowerCase();
-  const trackKeywords = trackGenre.split(/[\s,/]+/).filter(w => w.length > 2);
-
-  const combinedExclude = new Set(excludeSet);
-  for (const k of extractDedupKeys(track)) {
-    combinedExclude.add(k);
-  }
-
-  const scored = LOCAL_CATALOG
-    .filter(item => !isTrackExcluded(item, combinedExclude) && !isSameCanonicalTrack(item, track))
-    .map(item => {
-      let score = 0;
-      const itemArt = (item.artist || '').toLowerCase();
-      const itemLang = (item.language || '').toLowerCase();
-      const itemGenre = (item.genre || '').toLowerCase();
-
-      if (trackArtist && itemArt.includes(trackArtist)) score += 60;
-      else if (trackArtistsLower.split(/[,&]/).some(a => a.trim().length > 2 && itemArt.includes(a.trim()))) score += 45;
-
-      if (trackLang && itemLang === trackLang) score += 35;
-      else if (!trackLang && trackGenre && itemGenre.includes(trackGenre.split('/')[0].trim())) score += 25;
-
-      for (const kw of trackKeywords) {
-        if (itemGenre.includes(kw)) score += 15;
-      }
-
-      if (trackLang && itemLang && trackLang !== itemLang) {
-        const bothIndian = ['hindi', 'punjabi', 'urdu'].includes(trackLang) && ['hindi', 'punjabi', 'urdu'].includes(itemLang);
-        score += bothIndian ? 10 : -40;
-      }
-
-      return { item, score };
-    })
-    .filter(x => x.score > 0 || track.source !== 'ytm')
-    .sort((a, b) => b.score - a.score)
-    .map(x => x.item);
-
-  return deduplicateTracks(scored, combinedExclude);
+export function getInstantRelatedTracks() {
+  return [];
 }
 
 const SIMILAR_ARTIST_MAP = {
@@ -1162,15 +1119,46 @@ export async function fetchRelatedMusic(track, excludeSet = new Set(), options =
     // Graceful network fallback below
   }
 
-  // 3. Offline / Last-Resort Enrichment
-  const instantRelated = getInstantRelatedTracks(track, combinedExclude);
-  if (recommendedTracks.length < 4) {
-    const recKeys = new Set(combinedExclude);
-    recommendedTracks.forEach(t => extractDedupKeys(t).forEach(k => recKeys.add(k)));
-    recommendedTracks = [...recommendedTracks, ...deduplicateTracks(instantRelated, recKeys)];
-  }
-  if (moreFromArtist.length === 0) {
-    moreFromArtist = instantRelated.slice(0, 6);
+  // 3. Live YouTube Music fallback for non-YTM tracks or sparse recommendations (zero hardcoded catalog songs)
+  if (recommendedTracks.length < 4 && !signal?.aborted) {
+    try {
+      const lookupQuery = `${decodeHtml(track.title || '')} ${mainArtist || ''}`.trim();
+      if (lookupQuery) {
+        const ytmSearch = await searchMusic(lookupQuery, { signal });
+        if (!signal?.aborted && ytmSearch?.songs?.length > 0) {
+          const seedYtTrack = ytmSearch.topResult?.songData || ytmSearch.songs[0];
+          const extraCandidates = [...ytmSearch.songs];
+          if (seedYtTrack?.youtubeId) {
+            const radioPath = isNative
+              ? await postYtmNative('next', {
+                  context: { client: YTM_WEB_REMIX_CLIENT },
+                  videoId: seedYtTrack.youtubeId,
+                  playlistId: `RDAMVM${seedYtTrack.youtubeId}`,
+                  isAudioOnly: true
+                }, 4000, signal).then(d => parseYtmNextQueue(d, track))
+              : await fetchJsonWithTimeout(`/api/yt/next?videoId=${encodeURIComponent(seedYtTrack.youtubeId)}`, 4000, signal)
+                  .then(d => (Array.isArray(d?.tracks) ? d.tracks : []));
+            if (!signal?.aborted && Array.isArray(radioPath)) {
+              extraCandidates.unshift(...radioPath);
+            }
+          }
+          const recKeys = new Set(combinedExclude);
+          recommendedTracks.forEach(t => extractDedupKeys(t).forEach(k => recKeys.add(k)));
+          const cleanExtra = deduplicateTracks(extraCandidates, recKeys, {
+            filterDerivatives: true,
+            seedTrack: track
+          });
+          recommendedTracks = [...recommendedTracks, ...cleanExtra];
+          if (moreFromArtist.length === 0 && mainArtist) {
+            moreFromArtist = cleanExtra.filter(s =>
+              (s.artist || '').toLowerCase().includes(mainArtist.toLowerCase())
+            );
+          }
+        }
+      }
+    } catch {
+      // Ignore fallback network errors
+    }
   }
 
   return {

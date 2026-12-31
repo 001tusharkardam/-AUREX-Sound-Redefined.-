@@ -1,9 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { LOCAL_CATALOG } from '../services/localCatalog';
 import {
   searchMusic,
   fetchRelatedMusic,
-  getInstantRelatedTracks,
   deduplicateTracks,
   extractDedupKeys,
   getCanonicalTitle,
@@ -73,6 +71,17 @@ function getArtworkMimeType(url) {
   return 'image/jpeg';
 }
 
+function isLegacyCatalogTrack(track) {
+  if (!track || typeof track !== 'object') return true;
+  const id = String(track.id || '');
+  return id.startsWith('local-') || id.startsWith('itunes-');
+}
+
+function stripLegacyCatalogTracks(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter(item => !isLegacyCatalogTrack(item));
+}
+
 function addToBoundedSet(setRef, value, limit) {
   if (!value) return;
   const set = setRef.current;
@@ -96,10 +105,25 @@ export function PlayerProvider({ children }) {
 
   const initialSession = useMemo(() => {
     const saved = readJsonStorage(STORAGE_KEYS.LAST_SESSION, null);
-    if (saved && saved.track && saved.track.title) {
-      return saved;
+    if (!saved || !saved.track || !saved.track.title || isLegacyCatalogTrack(saved.track)) {
+      if (saved) {
+        try {
+          localStorage.removeItem(STORAGE_KEYS.LAST_SESSION);
+        } catch {
+          // ignore storage failure
+        }
+      }
+      return null;
     }
-    return null;
+    const cleanQueue = stripLegacyCatalogTracks(saved.queue);
+    const fixedIndex = cleanQueue.length > 0
+      ? Math.max(0, cleanQueue.findIndex(item => item.id === saved.track.id))
+      : 0;
+    return {
+      ...saved,
+      queue: cleanQueue,
+      currentIndex: fixedIndex
+    };
   }, []);
 
   const [currentTrack, setCurrentTrack] = useState(() => initialSession?.track || null);
@@ -152,10 +176,18 @@ export function PlayerProvider({ children }) {
   const [queueSource, setQueueSource] = useState(() => initialSession?.queueSource || 'Up Next');
   const [isPlaylistQueue, setIsPlaylistQueue] = useState(() => Boolean(initialSession?.isPlaylistQueue));
 
-  // History starts cleanly empty unless user has actually listened to songs
+  // History starts cleanly empty unless user has actually listened to real live songs
   const [history, setHistory] = useState(() => {
     const saved = readJsonStorage(STORAGE_KEYS.HISTORY, null);
-    return Array.isArray(saved) ? saved : [];
+    const cleaned = stripLegacyCatalogTracks(saved);
+    if (Array.isArray(saved) && cleaned.length !== saved.length) {
+      try {
+        localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(cleaned));
+      } catch {
+        // ignore storage error
+      }
+    }
+    return cleaned;
   });
 
   const [currentIndex, setCurrentIndex] = useState(() => {
@@ -174,7 +206,15 @@ export function PlayerProvider({ children }) {
   // Liked tracks start cleanly empty until user actually likes songs
   const [likedTracks, setLikedTracks] = useState(() => {
     const saved = readJsonStorage(STORAGE_KEYS.LIKED, null);
-    return Array.isArray(saved) ? saved : [];
+    const cleaned = stripLegacyCatalogTracks(saved);
+    if (Array.isArray(saved) && cleaned.length !== saved.length) {
+      try {
+        localStorage.setItem(STORAGE_KEYS.LIKED, JSON.stringify(cleaned));
+      } catch {
+        // ignore storage error
+      }
+    }
+    return cleaned;
   });
 
   const likedTrackIds = useMemo(
@@ -188,7 +228,13 @@ export function PlayerProvider({ children }) {
       const saved = localStorage.getItem(STORAGE_KEYS.PLAYLISTS);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.map(pl => ({
+            ...pl,
+            ...(Array.isArray(pl.songs) ? { songs: stripLegacyCatalogTracks(pl.songs) } : {}),
+            ...(Array.isArray(pl.tracks) ? { tracks: stripLegacyCatalogTracks(pl.tracks) } : {})
+          }));
+        }
       }
     } catch {
       // ignore
@@ -280,10 +326,17 @@ export function PlayerProvider({ children }) {
     }
 
     const cloudVersion = Number(authUser.syncVersion) || 0;
-    const cloudLiked = Array.isArray(authUser.likedTracks) ? authUser.likedTracks : [];
-    const cloudPlaylists = Array.isArray(authUser.userPlaylists) ? authUser.userPlaylists : [];
-    const cloudHistory = Array.isArray(authUser.history) ? authUser.history : [];
-    const cloudSession = authUser.lastSession && authUser.lastSession.track ? authUser.lastSession : null;
+    const cloudLiked = stripLegacyCatalogTracks(authUser.likedTracks);
+    const cloudPlaylists = (Array.isArray(authUser.userPlaylists) ? authUser.userPlaylists : []).map(pl => ({
+      ...pl,
+      ...(Array.isArray(pl.songs) ? { songs: stripLegacyCatalogTracks(pl.songs) } : {}),
+      ...(Array.isArray(pl.tracks) ? { tracks: stripLegacyCatalogTracks(pl.tracks) } : {})
+    }));
+    const cloudHistory = stripLegacyCatalogTracks(authUser.history);
+    const rawCloudSession = authUser.lastSession && authUser.lastSession.track ? authUser.lastSession : null;
+    const cloudSession = rawCloudSession && !isLegacyCatalogTrack(rawCloudSession.track)
+      ? rawCloudSession
+      : null;
     const cloudAudio = authUser.audioSettings && typeof authUser.audioSettings === 'object' ? authUser.audioSettings : null;
 
     // Upgrade migration: if brand-new cloud record has never synced yet, upload pre-existing device data once
@@ -414,12 +467,16 @@ export function PlayerProvider({ children }) {
       }
 
       // Apply cloud lastSession (Last Played Song, Queue, Position) when this device is idle
-      if (cloudSession && !isPlayingRef.current && !isSwitchingTrackRef.current) {
-        const rawQueue = Array.isArray(cloudSession.queue) && cloudSession.queue.length > 0
-          ? cloudSession.queue
+      if (cloudSession && cloudSession.track && !isLegacyCatalogTrack(cloudSession.track) && !isPlayingRef.current && !isSwitchingTrackRef.current) {
+        const cleanedCloudQueue = stripLegacyCatalogTracks(cloudSession.queue);
+        const rawQueue = cleanedCloudQueue.length > 0
+          ? cleanedCloudQueue
           : [cloudSession.track];
         const hydratedQueue = rawQueue.map(item => applyQualityToTrack(item, nextQuality));
-        const hydratedIdx = Math.max(0, Math.min(Number(cloudSession.currentIndex) || 0, hydratedQueue.length - 1));
+        const matchedIdx = hydratedQueue.findIndex(item => item.id === cloudSession.track.id);
+        const hydratedIdx = matchedIdx !== -1
+          ? matchedIdx
+          : Math.max(0, Math.min(Number(cloudSession.currentIndex) || 0, hydratedQueue.length - 1));
         const hydratedTrack = applyQualityToTrack(cloudSession.track, nextQuality);
         const trackChanged = currentTrackRef.current?.id !== hydratedTrack.id;
 
@@ -1162,10 +1219,8 @@ export function PlayerProvider({ children }) {
       savedIndex = targetIdx;
       savedIsPlaylist = true;
     } else {
-      // Playing ANY individual song: seed immediately with current track (or offline local related if non-YTM)
-      // so unrelated songs don't flash before real YouTube Music Radio resolves (~300ms)
-      const instantRelated = track.youtubeId ? [] : getInstantRelatedTracks(track, playedKeysRef.current);
-      const radioSeedQueue = [track, ...instantRelated.slice(0, 8)];
+      // Seed queue solely with the chosen song; live YouTube Music Radio populates Up Next cleanly without hardcoded songs
+      const radioSeedQueue = [track];
 
       setQueue(radioSeedQueue);
       queueRef.current = radioSeedQueue;
@@ -1632,33 +1687,38 @@ export function PlayerProvider({ children }) {
       return;
     }
 
-    // Synchronous continuous Autoplay fallback so locked-screen `ended` NEVER stalls waiting on fetch()
-    if (activeTrack) {
-      let additions = getInstantRelatedTracks(activeTrack, playedKeysRef.current)
-        .filter(t => t.audioUrl && !badUrlsRef.current.has(t.audioUrl));
-
-      if (additions.length === 0) {
-        // Exhausted session unplayed pool (>25 songs): keep currentTrack excluded & reset cycle cleanly
-        const currentKeys = new Set(extractDedupKeys(activeTrack));
-        playedKeysRef.current = currentKeys;
-        playedOrderRef.current = [activeTrack];
-        additions = getInstantRelatedTracks(activeTrack, currentKeys)
-          .filter(t => t.audioUrl && !badUrlsRef.current.has(t.audioUrl));
-      }
-
-      if (additions.length > 0) {
-        const activeQuality = audioQualityRef.current;
-        const tailSlice = additions.slice(0, 8).map(item => applyQualityToTrack(item, activeQuality));
-        const updatedQueue = [...curQueue, ...tailSlice];
-        const nextIndex = curQueue.length;
-        setQueue(updatedQueue);
-        queueRef.current = updatedQueue;
-        if (isShuffleRef.current) {
-          shuffleNavHistoryRef.current = [...shuffleNavHistoryRef.current.slice(-29), curIdx];
+    // Live YouTube Music Autoplay when queue reaches the end
+    if (activeTrack && isAutoplayRef.current) {
+      fetchRelatedMusic(activeTrack, playedKeysRef.current).then((res) => {
+        const additions = deduplicateTracks(
+          [...(res?.youMightLike || []), ...(res?.moreFromArtist || [])],
+          playedKeysRef.current,
+          { filterDerivatives: true, seedTrack: activeTrack }
+        ).slice(0, 12);
+        if (additions.length > 0) {
+          const activeQuality = audioQualityRef.current;
+          const tailSlice = additions.map(item => applyQualityToTrack(item, activeQuality));
+          const updatedQueue = [...(queueRef.current || []), ...tailSlice];
+          const nextIndex = (queueRef.current || []).length;
+          setQueue(updatedQueue);
+          queueRef.current = updatedQueue;
+          if (isShuffleRef.current) {
+            shuffleNavHistoryRef.current = [...shuffleNavHistoryRef.current.slice(-29), curIdx];
+          }
+          playTrack(updatedQueue[nextIndex], null, { fromQueue: true, queueIndex: nextIndex });
+        } else {
+          clearSwitchGuard();
+          setIsPlaying(false);
+          isPlayingRef.current = false;
+          setIsBuffering(false);
         }
-        playTrack(updatedQueue[nextIndex], null, { fromQueue: true, queueIndex: nextIndex });
-        return;
-      }
+      }).catch(() => {
+        clearSwitchGuard();
+        setIsPlaying(false);
+        isPlayingRef.current = false;
+        setIsBuffering(false);
+      });
+      return;
     }
 
     clearSwitchGuard();
@@ -2001,8 +2061,7 @@ export function PlayerProvider({ children }) {
       ? trackInput
       : (currentTrackRef.current?.id === trackInput
           ? currentTrackRef.current
-          : queueRef.current.find(t => t.id === trackInput) ||
-            LOCAL_CATALOG.find(t => t.id === trackInput));
+          : queueRef.current.find(t => t.id === trackInput));
 
     const targetId = typeof trackInput === 'string' ? trackInput : trackInput?.id;
     if (!targetId) return;

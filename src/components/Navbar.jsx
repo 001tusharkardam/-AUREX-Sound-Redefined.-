@@ -569,7 +569,7 @@ export default function Navbar() {
               <p className="voice-live-transcript">
                 {speechTranscript
                   ? `"${speechTranscript}"`
-                  : "Speak any song or say 'Play Kesariya' / 'Tauba Tauba bajao'"}
+                  : "Speak any song name or say 'Play [song name]'"}
               </p>
             </div>
 
