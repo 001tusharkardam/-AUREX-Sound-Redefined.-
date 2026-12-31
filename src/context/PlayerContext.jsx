@@ -582,7 +582,7 @@ export function PlayerProvider({ children }) {
     artists: [],
     playlists: []
   });
-  const [activeFilter, setActiveFilter] = useState('all');
+  const [activeFilter, setActiveFilterState] = useState('all');
 
   // Refs synced cleanly to eliminate stale closures inside audio/MediaSession callbacks
   const queueRef = useRef(queue);
@@ -2717,6 +2717,7 @@ export function PlayerProvider({ children }) {
     setSearchQuery(query);
     if (!query || !query.trim()) {
       setIsSearching(false);
+      setActiveFilterState('all');
       setSearchResults({
         topResult: null,
         songs: [],
@@ -2740,6 +2741,27 @@ export function PlayerProvider({ children }) {
       playTrack(results.songs[0], null, { sourceName: `${results.songs[0].title} Radio` });
     }
   }, [playTrack]);
+
+  const setActiveFilter = useCallback(async (nextFilter) => {
+    const cleanFilter = ['all', 'songs', 'albums', 'artists', 'playlists'].includes(nextFilter) ? nextFilter : 'all';
+    setActiveFilterState(cleanFilter);
+    const activeQ = searchQuery.trim();
+    if (!activeQ || cleanFilter === 'all') return;
+    const reqId = searchRequestIdRef.current;
+    try {
+      const tabRes = await searchMusic(activeQ, { type: cleanFilter });
+      if (searchRequestIdRef.current !== reqId || !tabRes) return;
+      setSearchResults(prev => ({
+        ...prev,
+        ...(cleanFilter === 'songs' && tabRes.songs?.length ? { songs: tabRes.songs } : {}),
+        ...(cleanFilter === 'albums' && tabRes.albums?.length ? { albums: tabRes.albums } : {}),
+        ...(cleanFilter === 'artists' && tabRes.artists?.length ? { artists: tabRes.artists } : {}),
+        ...(cleanFilter === 'playlists' && tabRes.playlists?.length ? { playlists: tabRes.playlists } : {})
+      }));
+    } catch {
+      // keep existing partial results if tab enrichment fails
+    }
+  }, [searchQuery]);
 
   const clearHistory = useCallback(() => {
     setHistory([]);
@@ -3117,6 +3139,7 @@ export function PlayerProvider({ children }) {
     seekBackward10,
     seekForward10,
     seekTo,
+    setActiveFilter,
     setAudioQuality,
     setIsAudioStudioOpen,
     setIsAutoplay,

@@ -95,7 +95,8 @@ export async function handleYtAction(action, req, res) {
   try {
     if (action === 'search' && req.method === 'GET') {
       const q = getQueryParam(req, 'q');
-      const result = await searchYtMusic(q);
+      const type = getQueryParam(req, 'type') || 'all';
+      const result = await searchYtMusic(q, type);
       return sendJson(res, 200, result);
     }
 

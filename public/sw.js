@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aurex-music-v8';
+const CACHE_NAME = 'aurex-music-v9';
 const IMAGE_CACHE = 'aurex-art-v1';
 const AUDIO_CACHE = 'aurex-audio-v1';
 const MAX_AUDIO_CACHE = 12;

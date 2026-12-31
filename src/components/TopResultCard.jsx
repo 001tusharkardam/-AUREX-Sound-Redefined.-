@@ -54,8 +54,12 @@ export default function TopResultCard({ topResult }) {
             <span className="artist-name">{song.artist}</span>
             <span className="bullet">•</span>
             <span className="meta-sub">{song.album}</span>
-            <span className="bullet">•</span>
-            <span className="meta-sub">{song.plays} Plays</span>
+            {(song.plays || song.duration) && (
+              <>
+                <span className="bullet">•</span>
+                <span className="meta-sub">{song.plays ? `${song.plays} Plays` : song.duration}</span>
+              </>
+            )}
           </div>
 
           <div className="top-actions">

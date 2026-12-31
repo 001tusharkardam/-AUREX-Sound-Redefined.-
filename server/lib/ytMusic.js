@@ -5,6 +5,7 @@ import {
   YTM_WEB_USER_AGENT,
   YTM_SEARCH_PARAMS,
   parseYtmSearchResponses,
+  parseYtmTypedTab,
   parseYtmSuggestions,
   parseYtmNextQueue,
   parseYtmBrowseTracks,
@@ -21,7 +22,7 @@ const searchCache = new Map();
 const suggestCache = new Map();
 const nextCache = new Map();
 const streamCache = new Map();
-let cachedClientConfig = { apiKey: '', visitorData: '', expiresAt: 0 };
+let cachedClientConfig = { apiKey: '', visitorData: '', clientVersion: '', expiresAt: 0 };
 
 function setBoundedCache(map, key, value, ttlMs) {
   if (map.size >= MAX_CACHE_ENTRIES) {
@@ -52,11 +53,33 @@ const YTM_HEADERS = {
 async function postYtmJson(endpoint, body, timeoutMs = 4500) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const cfg = cachedClientConfig;
+  const activeVersion = cfg.clientVersion || body?.context?.client?.clientVersion || YTM_WEB_REMIX_CLIENT.clientVersion;
+  const headers = {
+    ...YTM_HEADERS,
+    'X-YouTube-Client-Name': '67',
+    'X-YouTube-Client-Version': activeVersion,
+    ...(cfg.visitorData ? { 'X-Goog-Visitor-Id': cfg.visitorData } : {})
+  };
+  const payload = body?.context?.client
+    ? {
+        ...body,
+        context: {
+          ...body.context,
+          client: {
+            ...body.context.client,
+            clientVersion: activeVersion,
+            ...(cfg.visitorData ? { visitorData: cfg.visitorData } : {})
+          }
+        }
+      }
+    : body;
+  const qs = cfg.apiKey ? `key=${encodeURIComponent(cfg.apiKey)}&prettyPrint=false` : 'prettyPrint=false';
   try {
-    const res = await fetch(`https://music.youtube.com/youtubei/v1/${endpoint}?prettyPrint=false`, {
+    const res = await fetch(`https://music.youtube.com/youtubei/v1/${endpoint}?${qs}`, {
       method: 'POST',
-      headers: YTM_HEADERS,
-      body: JSON.stringify(body),
+      headers,
+      body: JSON.stringify(payload),
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -86,6 +109,7 @@ async function getYtmClientConfig() {
       cachedClientConfig = {
         apiKey: cfg.apiKey,
         visitorData: cfg.visitorData,
+        clientVersion: cfg.clientVersion,
         expiresAt: Date.now() + CACHE_TTL_CONFIG_MS
       };
     }
@@ -96,12 +120,13 @@ async function getYtmClientConfig() {
   }
 }
 
-export async function searchYtMusic(query) {
+export async function searchYtMusic(query, type = 'all') {
   const clean = String(query || '').trim();
+  const cleanType = ['songs', 'videos', 'albums', 'artists', 'playlists'].includes(type) ? type : 'all';
   if (!clean) {
     return { topResult: null, songs: [], albums: [], artists: [], playlists: [] };
   }
-  const cacheKey = clean.toLowerCase();
+  const cacheKey = `${clean.toLowerCase()}::${cleanType}`;
   const cached = getFreshCache(searchCache, cacheKey);
   if (cached) return cached;
 
@@ -109,20 +134,30 @@ export async function searchYtMusic(query) {
     getYtmClientConfig().catch(() => {});
   }
 
-  const [songsData, unifiedData] = await Promise.all([
-    postYtmJson('search', {
+  let parsed;
+  if (cleanType !== 'all') {
+    const tabData = await postYtmJson('search', {
       context: { client: YTM_WEB_REMIX_CLIENT },
       query: clean,
-      params: YTM_SEARCH_PARAMS.songs
-    }, 4500),
-    postYtmJson('search', {
-      context: { client: YTM_WEB_REMIX_CLIENT },
-      query: clean
-    }, 4500)
-  ]);
+      params: YTM_SEARCH_PARAMS[cleanType]
+    }, 4500);
+    parsed = parseYtmTypedTab(tabData, cleanType, clean);
+  } else {
+    const [songsData, unifiedData] = await Promise.all([
+      postYtmJson('search', {
+        context: { client: YTM_WEB_REMIX_CLIENT },
+        query: clean,
+        params: YTM_SEARCH_PARAMS.songs
+      }, 4500),
+      postYtmJson('search', {
+        context: { client: YTM_WEB_REMIX_CLIENT },
+        query: clean
+      }, 4500)
+    ]);
+    parsed = parseYtmSearchResponses({ unifiedData, songsData, query: clean });
+  }
 
-  const parsed = parseYtmSearchResponses({ unifiedData, songsData, query: clean });
-  if (parsed.songs.length > 0 || parsed.albums.length > 0 || parsed.artists.length > 0) {
+  if (parsed.songs.length > 0 || parsed.albums.length > 0 || parsed.artists.length > 0 || parsed.playlists.length > 0) {
     setBoundedCache(searchCache, cacheKey, parsed, CACHE_TTL_SEARCH_MS);
   }
   return parsed;

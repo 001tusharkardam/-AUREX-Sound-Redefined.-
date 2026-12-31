@@ -3,7 +3,7 @@
 
 export const YTM_WEB_REMIX_CLIENT = {
   clientName: 'WEB_REMIX',
-  clientVersion: '1.20241218.01.00',
+  clientVersion: '1.20261213.16.00',
   hl: 'en',
   gl: 'IN'
 };
@@ -40,8 +40,10 @@ export function upgradeYtmArtwork(url, videoId = null) {
     if (url.includes('googleusercontent.com') || url.includes('ggpht.com')) {
       return url.replace(/=w\d+-h\d+[^&\s]*/i, '=w544-h544-l90-rj');
     }
-    if (url.includes('i.ytimg.com') && url.includes('default.jpg')) {
-      return url.replace(/(?:mq|sd)?default\.jpg/i, 'hqdefault.jpg');
+    if (url.includes('i.ytimg.com')) {
+      return url
+        .replace(/\/(?:mq|sd)?default\.jpg/i, '/hqdefault.jpg')
+        .replace('http://', 'https://');
     }
     return url.replace('http://', 'https://');
   }
@@ -119,6 +121,10 @@ function isYearToken(str) {
   return /^(19|20)\d{2}$/.test(String(str || '').trim());
 }
 
+function isDateToken(str) {
+  return /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+\d{1,2},\s+\d{4}$/i.test(String(str || '').trim());
+}
+
 function isPlaysToken(str) {
   return /plays|views|listeners/i.test(String(str || ''));
 }
@@ -152,11 +158,19 @@ function parseYtmTrackRenderer(m, idx = 0) {
   let releaseYear = '';
   let plays = '';
 
-  const typeLabels = new Set(['song', 'video', 'episode', 'single', 'ep', 'album', 'live']);
+  const typeLabels = new Set(['song', 'video', 'episode', 'podcast', 'audiobook', 'single', 'ep', 'album', 'live']);
+
+  // Skip podcast episodes from music track results
+  if (segments.some(s => {
+    const l = s.text.toLowerCase();
+    return l === 'episode' || l === 'podcast' || l === 'audiobook';
+  })) {
+    return null;
+  }
 
   for (const seg of segments) {
     const lower = seg.text.toLowerCase();
-    if (typeLabels.has(lower)) continue;
+    if (typeLabels.has(lower) || isDateToken(seg.text)) continue;
     if (isDurationToken(seg.text)) {
       durationText = seg.text;
       continue;
@@ -232,6 +246,8 @@ function parseYtmTrackRenderer(m, idx = 0) {
 export function parseYtmSearchResponses({ unifiedData = null, songsData = null, query = '' }) {
   const songs = [];
   const seenVideoIds = new Set();
+  const qLower = String(query || '').toLowerCase();
+  const wantsRemixes = /\b(lofi|lo-fi|slowed|reverb|remix|mashup|8d|sped up)\b/i.test(qLower);
 
   const pushSong = (track) => {
     if (!track || !track.youtubeId || seenVideoIds.has(track.youtubeId)) return;
@@ -239,24 +255,30 @@ export function parseYtmSearchResponses({ unifiedData = null, songsData = null, 
     songs.push(track);
   };
 
-  // 1. Parse dedicated Songs shelf first (cleanest official song ordering)
+  // 1. Collect dedicated Songs tab tracks without dumping low-rank tail before Unified matches
+  const tabSongs = [];
   const songSections =
     songsData?.contents?.tabbedSearchResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents || [];
   for (const sec of songSections) {
     const shelfItems = sec?.musicShelfRenderer?.contents || sec?.itemSectionRenderer?.contents || [];
     shelfItems.forEach((it, idx) => {
       const m = it?.musicResponsiveListItemRenderer;
-      if (m) pushSong(parseYtmTrackRenderer(m, idx));
+      if (m) {
+        const parsed = parseYtmTrackRenderer(m, idx);
+        if (parsed) tabSongs.push(parsed);
+      }
     });
   }
 
-  // 2. Parse Unified search for Top Result Card, extra Songs/Videos, Albums, Artists, Playlists
+  // 2. Parse Unified ("All" tab) search for Top Card, ranked Songs/Videos, Albums, Artists, Playlists
   const albums = [];
   const seenAlbumIds = new Set();
   const artists = [];
   const seenArtistKeys = new Set();
   const playlists = [];
   const seenPlaylistIds = new Set();
+  const unifiedSongs = [];
+  const nestedCardSongs = [];
   let topCardSong = null;
   let topCardIsVideo = false;
   let topCardArtist = null;
@@ -275,12 +297,19 @@ export function parseYtmSearchResponses({ unifiedData = null, songsData = null, 
         null;
       const cardThumbs = card.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
       const cardArt = upgradeYtmArtwork(cardThumbs[cardThumbs.length - 1]?.url || '', cardVid);
+      const isEpisodeCard = /\b(episode|podcast|audiobook)\b/i.test(cardSub);
 
-      if (cardVid) {
+      if (cardVid && !isEpisodeCard) {
         topCardIsVideo = /\bvideo\b/i.test(cardSub);
         const segs = splitRunsSegments(card.subtitle?.runs || []);
         const durSeg = segs.find(s => isDurationToken(s.text));
-        const artistSeg = segs.find(s => s.text.toLowerCase() !== 'song' && s.text.toLowerCase() !== 'video' && !isDurationToken(s.text));
+        const artistSeg = segs.find(s => {
+          const l = s.text.toLowerCase();
+          return !['song', 'video', 'episode', 'podcast', 'single', 'ep', 'album'].includes(l) &&
+            !isDurationToken(s.text) &&
+            !isPlaysToken(s.text) &&
+            !isDateToken(s.text);
+        });
         const { duration, durationMs } = parseDurationText(durSeg?.text);
         topCardSong = {
           id: `ytm-${cardVid}`,
@@ -305,7 +334,6 @@ export function parseYtmSearchResponses({ unifiedData = null, songsData = null, 
           quality: 'YT Music HD',
           lyrics: null
         };
-        pushSong(topCardSong);
       } else if (card.onTap?.browseEndpoint?.browseId) {
         const browseId = card.onTap.browseEndpoint.browseId;
         const pageType = card.onTap.browseEndpoint.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType;
@@ -323,10 +351,11 @@ export function parseYtmSearchResponses({ unifiedData = null, songsData = null, 
         }
       }
 
-      // Also capture nested songs inside the top card
+      // Collect nested items inside top card separately (avoid pushing fan slowed/remix ahead of real songs)
       for (const subItem of (card.contents || [])) {
         if (subItem?.musicResponsiveListItemRenderer) {
-          pushSong(parseYtmTrackRenderer(subItem.musicResponsiveListItemRenderer, songs.length));
+          const parsed = parseYtmTrackRenderer(subItem.musicResponsiveListItemRenderer, nestedCardSongs.length);
+          if (parsed) nestedCardSongs.push(parsed);
         }
       }
       continue;
@@ -355,7 +384,8 @@ export function parseYtmSearchResponses({ unifiedData = null, songsData = null, 
       const artwork = upgradeYtmArtwork(thumbs[thumbs.length - 1]?.url || '', vid);
 
       if (vid) {
-        pushSong(parseYtmTrackRenderer(m, songs.length));
+        const parsed = parseYtmTrackRenderer(m, unifiedSongs.length);
+        if (parsed) unifiedSongs.push(parsed);
       } else if (pageType === 'MUSIC_PAGE_TYPE_ARTIST' && itemTitle) {
         const key = itemTitle.toLowerCase();
         if (!seenArtistKeys.has(key)) {
@@ -400,7 +430,21 @@ export function parseYtmSearchResponses({ unifiedData = null, songsData = null, 
     }
   }
 
-  // Ensure artists & albums are also derived from songs when unified didn't include dedicated cards
+  // Merge songs in authentic YouTube Music ranking:
+  // Top anchor studio song -> Unified ("All" tab) matches -> Top card video -> Remaining Songs tab -> Nested card variants
+  if (tabSongs[0]) pushSong(tabSongs[0]);
+  if (topCardSong && !topCardIsVideo) pushSong(topCardSong);
+  for (const s of unifiedSongs) pushSong(s);
+  if (topCardSong) pushSong(topCardSong);
+  if (wantsRemixes) {
+    for (const s of nestedCardSongs) pushSong(s);
+    for (const s of tabSongs.slice(1)) pushSong(s);
+  } else {
+    for (const s of tabSongs.slice(1)) pushSong(s);
+    for (const s of nestedCardSongs) pushSong(s);
+  }
+
+  // Ensure artists & albums are also derived when Unified had minimal shelves
   songs.forEach((song, i) => {
     const mainArtist = song.primarySinger;
     if (mainArtist && !seenArtistKeys.has(mainArtist.toLowerCase())) {
@@ -610,11 +654,95 @@ export function parseYtmBrowseTracks(browseData, fallbackTitle = 'Playlist') {
   return { title, artwork: headerArt, tracks };
 }
 
+export function parseYtmTypedTab(tabData, type = 'songs', query = '') {
+  if (type === 'songs' || type === 'videos') {
+    return parseYtmSearchResponses({ songsData: tabData, unifiedData: null, query });
+  }
+  const sections =
+    tabData?.contents?.tabbedSearchResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents || [];
+  const albums = [];
+  const seenAlbumIds = new Set();
+  const artists = [];
+  const seenArtistKeys = new Set();
+  const playlists = [];
+  const seenPlaylistIds = new Set();
+
+  for (const sec of sections) {
+    const items = [
+      ...(sec?.musicShelfRenderer?.contents || []),
+      ...(sec?.itemSectionRenderer?.contents || [])
+    ];
+    for (const it of items) {
+      const m = it?.musicResponsiveListItemRenderer;
+      if (!m) continue;
+      const browse = m.navigationEndpoint?.browseEndpoint;
+      const browseId = browse?.browseId || '';
+      const pageType = browse?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType || '';
+      const title = runsText(m.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs);
+      const sub = runsText(m.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs);
+      const thumbs = m.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+      const artwork = upgradeYtmArtwork(thumbs[thumbs.length - 1]?.url || '');
+
+      if (!title) continue;
+      if (type === 'artists' || pageType === 'MUSIC_PAGE_TYPE_ARTIST') {
+        const key = title.toLowerCase();
+        if (!seenArtistKeys.has(key)) {
+          seenArtistKeys.add(key);
+          artists.push({
+            id: `artist-${browseId || key}`,
+            browseId,
+            name: title,
+            avatar: artwork,
+            subscribers: sub.replace(/^Artist\s*•\s*/i, '') || 'Artist',
+            verified: true
+          });
+        }
+      } else if (type === 'albums' || pageType === 'MUSIC_PAGE_TYPE_ALBUM') {
+        if (browseId && !seenAlbumIds.has(browseId)) {
+          seenAlbumIds.add(browseId);
+          const segs = splitRunsSegments(m.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || []);
+          const yearSeg = segs.find(s => isYearToken(s.text));
+          const artistSeg = segs.find(s => !['album', 'single', 'ep'].includes(s.text.toLowerCase()) && !isYearToken(s.text));
+          albums.push({
+            id: `album-${browseId}`,
+            browseId,
+            title,
+            artist: artistSeg?.text || 'Album',
+            artwork,
+            releaseYear: yearSeg?.text || ''
+          });
+        }
+      } else if (type === 'playlists' || pageType === 'MUSIC_PAGE_TYPE_PLAYLIST') {
+        if (browseId && !seenPlaylistIds.has(browseId)) {
+          seenPlaylistIds.add(browseId);
+          playlists.push({
+            id: `pl-${browseId}`,
+            browseId,
+            title,
+            description: sub.replace(/^Playlist\s*•\s*/i, '') || 'YouTube Music Playlist',
+            artwork,
+            searchTerm: title
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    topResult: null,
+    songs: [],
+    albums: albums.slice(0, 20),
+    artists: artists.slice(0, 20),
+    playlists: playlists.slice(0, 20)
+  };
+}
+
 export function extractYtmConfigFromHtml(html) {
-  if (!html || typeof html !== 'string') return { apiKey: '', visitorData: '' };
+  if (!html || typeof html !== 'string') return { apiKey: '', visitorData: '', clientVersion: '' };
   const apiKey = (html.match(/"INNERTUBE_API_KEY":"([^"]+)"/) || [])[1] || '';
   const visitorData = (html.match(/"VISITOR_DATA":"([^"]+)"/) || [])[1] || '';
-  return { apiKey, visitorData };
+  const clientVersion = (html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/) || [])[1] || '';
+  return { apiKey, visitorData, clientVersion };
 }
 
 export function pickBestYtmAudioFormat(playerData, preferredQuality = '320kbps') {
