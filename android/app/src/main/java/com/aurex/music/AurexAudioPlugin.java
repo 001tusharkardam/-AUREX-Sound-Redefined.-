@@ -207,8 +207,10 @@ public class AurexAudioPlugin extends Plugin {
                     fn.run(mediaController);
                 }
             });
-            controllerFuture = null;
-            ensureControllerConnected();
+            if (controllerFuture == null || controllerFuture.isDone()) {
+                controllerFuture = null;
+                ensureControllerConnected();
+            }
         });
     }
 

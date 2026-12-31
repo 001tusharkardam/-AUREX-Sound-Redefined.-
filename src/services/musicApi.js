@@ -32,7 +32,34 @@ const suggestionsCache = new Map();
 const relatedMusicCache = new Map();
 const ytmStreamUrlCache = new Map();
 let nativeYtmConfig = { apiKey: '', visitorData: '', clientVersion: '', expiresAt: 0 };
-let webStreamProxyDisabledUntil = 0;
+const failedAudioProxyIds = new Set();
+
+function buildResolveQueryParams(track, quality) {
+  const params = new URLSearchParams({
+    videoId: String(track?.youtubeId || ''),
+    quality: String(quality || '320kbps')
+  });
+  if (track?.title) params.set('title', track.title);
+  if (track?.artist) params.set('artist', track.artist);
+  if (track?.album) params.set('album', track.album);
+  if (track?.durationMs) params.set('durationMs', String(track.durationMs));
+  return params.toString();
+}
+
+export function getCachedTrackStream(track, quality = '320kbps') {
+  if (!track) return null;
+  if (track.audioUrl && !failedAudioProxyIds.has(track.audioUrl)) {
+    return {
+      mode: 'audio',
+      url: resolveStreamUrlByQuality(track.audioUrl, quality, track.maxBitrate || '320kbps')
+    };
+  }
+  if (!track.youtubeId) return null;
+  const tier = quality === '96kbps' ? '96kbps' : quality === '160kbps' ? '160kbps' : 'high';
+  return getTimedCache(ytmStreamUrlCache, `${track.youtubeId}:${tier}`) ||
+    getTimedCache(ytmStreamUrlCache, `${track.youtubeId}:high`) ||
+    null;
+}
 
 function setTimedCache(map, key, value, ttlMs) {
   if (!key) return;
@@ -122,9 +149,9 @@ export function resolveStreamUrlByQuality(audioUrl, quality = '320kbps', maxBitr
 
 export function getTrackQualityDisplay(track, audioQuality = '320kbps') {
   if (!track) {
-    return { shortLabel: 'YT Music HD', bannerLabel: 'YouTube Music • Full Studio Audio' };
+    return { shortLabel: '320kbps HD', bannerLabel: '320kbps AAC Ultra HD • Original Audio' };
   }
-  if (track.source === 'ytm' || track.youtubeId) {
+  if ((track.source === 'ytm' || track.youtubeId) && !String(track.audioUrl || '').includes('saavncdn.com')) {
     if (audioQuality === '96kbps') {
       return { shortLabel: 'YT Saver', bannerLabel: 'YouTube Music • Data Saver Audio' };
     }
@@ -530,14 +557,15 @@ async function getNativeYtmConfig() {
 
 /**
  * Resolves a playable audio target for a track:
- * - Native Android: resolves direct full-length `googlevideo.com` AAC/MP4 stream URL via IOS_20 client for ExoPlayer
- * - Web Browser: checks `/api/yt/resolve` (failing over to YouTube IFrame Engine in ~0ms if Vercel IP is bot-gated)
+ * - Native Android: tries direct `googlevideo.com` AAC/MP4 via IOS_20, then falls back to `/api/yt/resolve` (320kbps Saavn CDN) and finally YouTube IFrame
+ * - Web Browser (Phone & Desktop): calls `/api/yt/resolve` to get direct `audio/mp4` for native `<audio>` (enables background & lockscreen playback!),
+ *   falling back per-track to YouTube IFrame only when a track has no direct MP4 audio source.
  */
 export async function resolveTrackStream(track, quality = '320kbps', options = {}) {
-  const { signal = null } = options;
+  const { signal = null, skipDirectYtm = false } = options;
   if (!track) return { mode: 'none', url: '' };
 
-  if (track.audioUrl && !track.youtubeId) {
+  if (track.audioUrl && !failedAudioProxyIds.has(track.audioUrl)) {
     return {
       mode: 'audio',
       url: resolveStreamUrlByQuality(track.audioUrl, quality, track.maxBitrate || '320kbps')
@@ -549,122 +577,137 @@ export async function resolveTrackStream(track, quality = '320kbps', options = {
     return { mode: 'none', url: '' };
   }
 
-  const tier = quality === '96kbps' ? '96kbps' : 'high';
+  const tier = quality === '96kbps' ? '96kbps' : quality === '160kbps' ? '160kbps' : 'high';
   const cacheKey = `${videoId}:${tier}`;
-  const cached = getTimedCache(ytmStreamUrlCache, cacheKey);
+  const cached = !skipDirectYtm ? getTimedCache(ytmStreamUrlCache, cacheKey) : null;
   if (cached) {
     return cached;
   }
 
   const isNative = typeof window !== 'undefined' && Capacitor.isNativePlatform();
   if (isNative) {
-    const cfg = await getNativeYtmConfig();
-    if (signal?.aborted) return { mode: 'none', url: '' };
-
-    const playerUrl = cfg.apiKey
-      ? `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(cfg.apiKey)}&prettyPrint=false`
-      : 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
-
-    try {
-      const res = await CapacitorHttp.post({
-        url: playerUrl,
-        headers: {
-          'Content-Type': 'application/json',
-          'User-Agent': YTM_IOS_USER_AGENT,
-          ...(cfg.visitorData ? { 'X-Goog-Visitor-Id': cfg.visitorData } : {})
-        },
-        data: {
-          context: {
-            client: {
-              ...YTM_IOS_CLIENT,
-              ...(cfg.visitorData ? { visitorData: cfg.visitorData } : {})
-            }
-          },
-          videoId,
-          contentCheckOk: true,
-          racyCheckOk: true
-        },
-        connectTimeout: 4500,
-        readTimeout: 4500
-      });
-
+    if (!skipDirectYtm) {
+      const cfg = await getNativeYtmConfig();
       if (signal?.aborted) return { mode: 'none', url: '' };
-      const parsed = typeof res.data === 'string'
-        ? (() => { try { return JSON.parse(res.data); } catch { return null; } })()
-        : res.data;
-      const picked = pickBestYtmAudioFormat(parsed, quality);
-      if (picked.ok && picked.url) {
-        const result = {
-          mode: 'audio',
-          url: picked.url,
-          durationSeconds: picked.durationSeconds
-        };
-        setTimedCache(ytmStreamUrlCache, cacheKey, result, 3 * 60 * 60 * 1000);
-        return result;
+
+      const playerUrl = cfg.apiKey
+        ? `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(cfg.apiKey)}&prettyPrint=false`
+        : 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
+
+      try {
+        const res = await CapacitorHttp.post({
+          url: playerUrl,
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': YTM_IOS_USER_AGENT,
+            ...(cfg.visitorData ? { 'X-Goog-Visitor-Id': cfg.visitorData } : {})
+          },
+          data: {
+            context: {
+              client: {
+                ...YTM_IOS_CLIENT,
+                ...(cfg.visitorData ? { visitorData: cfg.visitorData } : {})
+              }
+            },
+            videoId,
+            contentCheckOk: true,
+            racyCheckOk: true
+          },
+          connectTimeout: 4500,
+          readTimeout: 4500
+        });
+
+        if (signal?.aborted) return { mode: 'none', url: '' };
+        const parsed = typeof res.data === 'string'
+          ? (() => { try { return JSON.parse(res.data); } catch { return null; } })()
+          : res.data;
+        const picked = pickBestYtmAudioFormat(parsed, quality);
+        if (picked.ok && picked.url) {
+          const result = {
+            mode: 'audio',
+            url: picked.url,
+            durationSeconds: picked.durationSeconds,
+            source: 'ytm'
+          };
+          setTimedCache(ytmStreamUrlCache, cacheKey, result, 3 * 60 * 60 * 1000);
+          return result;
+        }
+      } catch {
+        // Fall through to Vercel audio resolver (matches full-length 320kbps MP4!)
       }
-    } catch {
-      // Fall through to Vercel stream proxy fallback if direct mobile fetch fails
     }
 
-    const fallbackUrl = `${NATIVE_API_ORIGIN}/api/yt/stream?videoId=${encodeURIComponent(videoId)}&quality=${encodeURIComponent(quality)}`;
-    return { mode: 'audio', url: fallbackUrl };
-  }
+    if (signal?.aborted) return { mode: 'none', url: '' };
+    const serverRes = await fetchJsonWithTimeout(
+      `/api/yt/resolve?${buildResolveQueryParams(track, quality)}`,
+      4500,
+      signal
+    );
+    if (signal?.aborted) return { mode: 'none', url: '' };
+    if (serverRes?.ok && serverRes.streamUrl) {
+      const absUrl = serverRes.streamUrl.startsWith('/')
+        ? `${NATIVE_API_ORIGIN}${serverRes.streamUrl}`
+        : serverRes.streamUrl;
+      if (!failedAudioProxyIds.has(absUrl)) {
+        const result = {
+          mode: 'audio',
+          url: absUrl,
+          durationSeconds: serverRes.durationSeconds || 0,
+          source: serverRes.source || 'saavn'
+        };
+        setTimedCache(ytmStreamUrlCache, cacheKey, result, 2 * 60 * 60 * 1000);
+        return result;
+      }
+    }
 
-  // Web Browser: if Vercel IP was recently bot-gated or running on public Vercel edge, jump synchronously to YouTubeEngine IFrame (0ms delay!)
-  if (shouldUseWebIframeSync(track)) {
     return { mode: 'iframe', videoId };
   }
 
+  // Web Browser (Phone & Desktop): resolve real MP4 AAC stream for background + lockscreen <audio> playback
   const res = await fetchJsonWithTimeout(
-    `/api/yt/resolve?videoId=${encodeURIComponent(videoId)}&quality=${encodeURIComponent(quality)}`,
-    3200,
+    `/api/yt/resolve?${buildResolveQueryParams(track, quality)}`,
+    4500,
     signal
   );
   if (signal?.aborted) return { mode: 'iframe', videoId };
 
-  if (res?.ok && res.streamUrl) {
+  if (res?.ok && res.streamUrl && !failedAudioProxyIds.has(res.streamUrl)) {
     const result = {
       mode: 'audio',
       url: res.streamUrl,
-      durationSeconds: res.durationSeconds || 0
+      durationSeconds: res.durationSeconds || 0,
+      source: res.source || 'ytm'
     };
     setTimedCache(ytmStreamUrlCache, cacheKey, result, 2 * 60 * 60 * 1000);
     return result;
   }
 
-  if (res && res.fallback === 'iframe') {
-    // Skip redundant /api/yt/resolve hops for 5 min when host IP is gated -> instant YouTubeEngine playback
-    webStreamProxyDisabledUntil = Date.now() + 5 * 60 * 1000;
+  const iframeRes = { mode: 'iframe', videoId };
+  setTimedCache(ytmStreamUrlCache, cacheKey, iframeRes, 5 * 60 * 1000);
+  return iframeRes;
+}
+
+export function markStreamUrlFailed(url, videoId = '') {
+  if (url) failedAudioProxyIds.add(url);
+  if (videoId) {
+    ytmStreamUrlCache.delete(`${videoId}:high`);
+    ytmStreamUrlCache.delete(`${videoId}:160kbps`);
+    ytmStreamUrlCache.delete(`${videoId}:96kbps`);
   }
-  return { mode: 'iframe', videoId };
-}
-
-export function shouldUseWebIframeSync(track) {
-  if (!track || !track.youtubeId) return false;
-  if (typeof window === 'undefined') return false;
-  if (Capacitor.isNativePlatform()) return false;
-  if (Date.now() < webStreamProxyDisabledUntil) return true;
-  const host = String(window.location?.hostname || '').toLowerCase();
-  if (host.endsWith('.vercel.app')) return true;
-  return false;
-}
-
-export function markWebStreamProxyUnavailable() {
-  webStreamProxyDisabledUntil = Date.now() + 5 * 60 * 1000;
 }
 
 export function clearCachedYtmStream(videoId) {
   if (!videoId) return;
   ytmStreamUrlCache.delete(`${videoId}:high`);
+  ytmStreamUrlCache.delete(`${videoId}:160kbps`);
   ytmStreamUrlCache.delete(`${videoId}:96kbps`);
 }
 
 export async function warmYtUpcomingStreams(tracks = [], quality = '320kbps') {
   if (!Array.isArray(tracks) || tracks.length === 0) return [];
   const isNative = typeof window !== 'undefined' && Capacitor.isNativePlatform();
-  if (!isNative) return tracks;
-
-  const targets = tracks.slice(0, 8);
+  const limit = isNative ? 6 : 3;
+  const targets = tracks.slice(0, limit);
   return Promise.all(
     targets.map(async (item) => {
       if (!item || !item.youtubeId || item.audioUrl) return item;
@@ -737,6 +780,18 @@ export async function searchMusic(query, options = {}) {
           ytmParsed = parseYtmSearchResponses({ unifiedData, songsData, query: cleanTrimmed });
         }
       }
+
+      // Reliable backend fallback on APK if direct mobile Innertube call was blocked or empty
+      if (!signal?.aborted && (!ytmParsed || (ytmParsed.songs?.length === 0 && ytmParsed.albums?.length === 0 && ytmParsed.artists?.length === 0 && ytmParsed.playlists?.length === 0))) {
+        const qs = cleanType !== 'all'
+          ? `/api/yt/search?q=${encodeURIComponent(cleanTrimmed)}&type=${encodeURIComponent(cleanType)}`
+          : `/api/yt/search?q=${encodeURIComponent(cleanTrimmed)}`;
+        const fallbackData = await fetchJsonWithTimeout(qs, 5500, signal);
+        if (signal?.aborted) return null;
+        if (fallbackData && (Array.isArray(fallbackData.songs) || Array.isArray(fallbackData.albums) || Array.isArray(fallbackData.artists) || Array.isArray(fallbackData.playlists) || fallbackData.topResult)) {
+          ytmParsed = fallbackData;
+        }
+      }
     } else {
       const qs = cleanType !== 'all'
         ? `/api/yt/search?q=${encodeURIComponent(cleanTrimmed)}&type=${encodeURIComponent(cleanType)}`
@@ -784,6 +839,11 @@ export async function fetchSearchSuggestions(query, options = {}) {
     }, 2500, signal);
     if (signal?.aborted) return [];
     suggestions = parseYtmSuggestions(data);
+    if (suggestions.length === 0) {
+      const fb = await fetchJsonWithTimeout(`/api/yt/suggest?q=${encodeURIComponent(clean)}`, 2500, signal);
+      if (signal?.aborted) return [];
+      suggestions = Array.isArray(fb?.suggestions) ? fb.suggestions : [];
+    }
   } else {
     const data = await fetchJsonWithTimeout(
       `/api/yt/suggest?q=${encodeURIComponent(clean)}`,
@@ -811,8 +871,11 @@ export async function fetchYtBrowseCollection(browseId, fallbackTitle = 'Playlis
       context: { client: YTM_WEB_REMIX_CLIENT },
       browseId: cleanId
     }, 5000, signal);
-    if (signal?.aborted || !data) return null;
-    return parseYtmBrowseTracks(data, fallbackTitle);
+    if (signal?.aborted) return null;
+    if (data) {
+      const parsed = parseYtmBrowseTracks(data, fallbackTitle);
+      if (parsed?.tracks?.length > 0) return parsed;
+    }
   }
 
   const data = await fetchJsonWithTimeout(
@@ -942,6 +1005,19 @@ export async function fetchRelatedMusic(track, excludeSet = new Set(), options =
           artistTracks = artistSearchData
             ? parseYtmSearchResponses({ songsData: artistSearchData, query: mainArtist }).songs
             : [];
+          if (radioTracks.length === 0 && !signal?.aborted) {
+            const [nextFb, artistFb] = await Promise.all([
+              fetchJsonWithTimeout(`/api/yt/next?videoId=${encodeURIComponent(track.youtubeId)}`, 4500, signal),
+              mainArtist
+                ? fetchJsonWithTimeout(`/api/yt/search?q=${encodeURIComponent(mainArtist)}`, 4500, signal)
+                : Promise.resolve(null)
+            ]);
+            if (signal?.aborted) return null;
+            radioTracks = Array.isArray(nextFb?.tracks) ? nextFb.tracks : [];
+            if (artistTracks.length === 0 && Array.isArray(artistFb?.songs)) {
+              artistTracks = artistFb.songs;
+            }
+          }
         } else {
           const [nextRes, artistRes] = await Promise.all([
             fetchJsonWithTimeout(`/api/yt/next?videoId=${encodeURIComponent(track.youtubeId)}`, 4500, signal),

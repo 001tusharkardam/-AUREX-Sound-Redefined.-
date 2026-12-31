@@ -1,3 +1,4 @@
+import CryptoJS from 'crypto-js';
 import {
   YTM_WEB_REMIX_CLIENT,
   YTM_IOS_CLIENT,
@@ -22,7 +23,9 @@ const searchCache = new Map();
 const suggestCache = new Map();
 const nextCache = new Map();
 const streamCache = new Map();
+const saavnMatchCache = new Map();
 let cachedClientConfig = { apiKey: '', visitorData: '', clientVersion: '', expiresAt: 0 };
+let ytPlayerGatedUntil = 0;
 
 function setBoundedCache(map, key, value, ttlMs) {
   if (map.size >= MAX_CACHE_ENTRIES) {
@@ -259,10 +262,259 @@ export async function resolveYtStreamInfo(videoId, quality = '320kbps') {
     const picked = pickBestYtmAudioFormat(data, quality);
     if (picked.ok) {
       setBoundedCache(streamCache, cacheKey, picked, CACHE_TTL_STREAM_MS);
+    } else if (picked.status === 'LOGIN_REQUIRED') {
+      ytPlayerGatedUntil = Date.now() + 5 * 60 * 1000;
     }
     return picked;
   } catch (err) {
     clearTimeout(timer);
     return { ok: false, status: 'NETWORK_ERROR', reason: err?.message || 'Timeout' };
   }
+}
+
+function decryptSaavnMediaUrl(encUrl, quality = '320kbps') {
+  if (!encUrl) return null;
+  const targetBitrate = quality === '96kbps' ? '96' : quality === '160kbps' ? '160' : '320';
+  try {
+    const key = CryptoJS.enc.Utf8.parse('38346591');
+    const decrypted = CryptoJS.DES.decrypt(
+      { ciphertext: CryptoJS.enc.Base64.parse(encUrl) },
+      key,
+      { mode: CryptoJS.mode.ECB, padding: CryptoJS.pad.Pkcs7 }
+    ).toString(CryptoJS.enc.Utf8);
+    if (!decrypted) return null;
+    return decrypted.replace(/_[0-9]+\.mp4/, `_${targetBitrate}.mp4`).replace('http://', 'https://');
+  } catch {
+    return null;
+  }
+}
+
+function normSaavnText(str) {
+  return String(str || '')
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&#039;/g, "'")
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function scoreSaavnCandidates(candidates, { normTitle, artTokens, cleanAlbum, durSec }) {
+  const wantWords = normTitle.split(' ').filter(Boolean);
+  const spamRe = /\b(lofi|lo fi|slowed|reverb|remix|mashup|8d|cover|karaoke|instrumental|unplugged|ringtone|flip)\b/;
+  const variantRe = /\b(piano|version|reprise|sad version|male version|female version|lullaby)\b/;
+  const queryHasSpam = spamRe.test(normTitle);
+  const queryHasVariant = variantRe.test(normTitle);
+
+  return candidates
+    .map(s => {
+      const rawTitle = String(s.title || s.song || '').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+      const rawLower = rawTitle.toLowerCase();
+      const st = normSaavnText(rawTitle);
+      const sAlb = normSaavnText(s.more_info?.album || s.album || '');
+      const sArt = normSaavnText(
+        s.more_info?.artistMap?.artists?.map(x => x.name).join(' ') ||
+        s.more_info?.music || ''
+      );
+      const sDur = Number(s.more_info?.duration) || 0;
+
+      let score = 0;
+      if (!st) return { s, score: -999, artHits: 0, sDur };
+      if (st === normTitle) score += 160;
+      else if (st.startsWith(normTitle + ' ')) score += 55 - Math.min(40, (st.length - normTitle.length));
+      else if (normTitle.startsWith(st + ' ')) score += 70;
+      else if (st.includes(normTitle)) score += 45;
+      else {
+        const matchedWords = wantWords.filter(w => st.includes(w)).length;
+        if (wantWords.length > 0 && matchedWords === wantWords.length) score += 50;
+        else score -= 90;
+      }
+
+      const artHits = artTokens.filter(tok => sArt.includes(tok)).length;
+      if (artTokens.length > 0) {
+        if (artHits > 0) score += 50 + artHits * 20;
+        else score -= 75;
+      }
+
+      if (cleanAlbum && cleanAlbum !== normTitle && sAlb.includes(cleanAlbum)) {
+        score += 45;
+      }
+
+      if (!queryHasSpam && spamRe.test(rawLower)) score -= 140;
+      if (!queryHasVariant && variantRe.test(rawLower)) score -= 75;
+
+      if (sDur > 0 && sDur < 65) score -= 150;
+      if (durSec > 0 && sDur > 0) {
+        const diff = Math.abs(durSec - sDur);
+        if (diff <= 6) score += 55;
+        else if (diff <= 15) score += 35;
+        else if (diff <= 30) score += 15;
+        else if (diff > 65) score -= 120;
+      }
+
+      return { s, score, artHits, sDur };
+    })
+    .sort((a, b) => b.score - a.score);
+}
+
+async function fetchJsonSafe(url, headers, timeoutMs = 2800) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { headers, signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
+export async function matchSaavnFullAudio({ title = '', artist = '', album = '', durationMs = 0, quality = '320kbps' }) {
+  const normTitle = normSaavnText(title);
+  if (!normTitle || normTitle.length < 2) return null;
+
+  const firstArtist = normSaavnText(String(artist || '').split(/[,&]/)[0]);
+  const cleanAlbum = normSaavnText(album);
+  const durSec = Math.round((Number(durationMs) || 0) / 1000);
+  const tier = quality === '96kbps' ? '96kbps' : quality === '160kbps' ? '160kbps' : '320kbps';
+  const cacheKey = `${normTitle}::${firstArtist}::${tier}`;
+  const cached = getFreshCache(saavnMatchCache, cacheKey);
+  if (cached) return cached;
+
+  const saavnHeaders = {
+    'User-Agent': YTM_WEB_USER_AGENT,
+    Accept: 'application/json'
+  };
+
+  const searchQueries = [...new Set([
+    `${normTitle} ${firstArtist}`.trim(),
+    (cleanAlbum && cleanAlbum !== normTitle) ? `${normTitle} ${cleanAlbum}`.trim() : null,
+    normTitle
+  ].filter(Boolean))].slice(0, 3);
+
+  const autoResponses = await Promise.all(
+    searchQueries.map(q =>
+      fetchJsonSafe(
+        `https://www.jiosaavn.com/api.php?__call=autocomplete.get&_format=json&_marker=0&cc=in&includeMetaTags=1&query=${encodeURIComponent(q)}`,
+        saavnHeaders,
+        2800
+      )
+    )
+  );
+
+  const pids = new Set();
+  const albumIds = new Set();
+  for (const data of autoResponses) {
+    if (!data) continue;
+    for (const s of (data.songs?.data || [])) {
+      if (s?.id) pids.add(s.id);
+    }
+    for (const tq of (data.topquery?.data || [])) {
+      if (tq?.type === 'song' && tq.id) pids.add(tq.id);
+      if (tq?.type === 'album' && tq.id) albumIds.add(tq.id);
+    }
+    for (const a of (data.albums?.data || [])) {
+      for (const p of String(a?.more_info?.song_pids || '').split(',')) {
+        if (p.trim()) pids.add(p.trim());
+      }
+      if (a?.id) albumIds.add(a.id);
+    }
+  }
+
+  const dedupMap = new Map();
+  const pidList = [...pids].slice(0, 18);
+  if (pidList.length > 0) {
+    const det = await fetchJsonSafe(
+      `https://www.jiosaavn.com/api.php?__call=song.getDetails&_format=json&_marker=0&api_version=4&ctx=web6dot0&pids=${encodeURIComponent(pidList.join(','))}`,
+      saavnHeaders,
+      2800
+    );
+    for (const s of (det?.songs || [])) {
+      if (s?.id && s?.more_info?.encrypted_media_url) dedupMap.set(s.id, s);
+    }
+  }
+
+  const artTokens = normSaavnText(artist).split(' ').filter(w => w.length >= 3);
+  let ranked = scoreSaavnCandidates([...dedupMap.values()], { normTitle, artTokens, cleanAlbum, durSec });
+
+  // Fetch album details only when direct PIDs didn't yield a strong exact match
+  if ((!ranked[0] || ranked[0].score < 185) && albumIds.size > 0) {
+    const alDets = await Promise.all(
+      [...albumIds].slice(0, 3).map(id =>
+        fetchJsonSafe(
+          `https://www.jiosaavn.com/api.php?__call=content.getAlbumDetails&_format=json&_marker=0&cc=in&albumid=${encodeURIComponent(id)}`,
+          saavnHeaders,
+          2500
+        )
+      )
+    );
+    for (const ad of alDets) {
+      for (const s of (ad?.list || [])) {
+        if (s?.id && s?.more_info?.encrypted_media_url) dedupMap.set(s.id, s);
+      }
+    }
+    ranked = scoreSaavnCandidates([...dedupMap.values()], { normTitle, artTokens, cleanAlbum, durSec });
+  }
+
+  const best = ranked[0];
+  if (!best || best.score < 155 || (artTokens.length > 0 && best.artHits === 0)) {
+    return null;
+  }
+
+  const streamUrl = decryptSaavnMediaUrl(best.s.more_info.encrypted_media_url, tier);
+  if (!streamUrl) return null;
+
+  const result = {
+    ok: true,
+    source: 'saavn',
+    streamUrl,
+    durationSeconds: best.sDur || durSec || 0,
+    mimeType: 'audio/mp4',
+    bitrate: tier === '96kbps' ? 96000 : tier === '160kbps' ? 160000 : 320000
+  };
+  setBoundedCache(saavnMatchCache, cacheKey, result, CACHE_TTL_STREAM_MS);
+  return result;
+}
+
+export async function resolveBestPlayableAudio({
+  videoId = '',
+  title = '',
+  artist = '',
+  album = '',
+  durationMs = 0,
+  quality = '320kbps'
+}) {
+  let ytInfo = { ok: false, status: 'SKIPPED_GATED', reason: 'Host IP bot-gated' };
+  if (Date.now() >= ytPlayerGatedUntil && /^[a-zA-Z0-9_-]{11}$/.test(String(videoId || '').trim())) {
+    ytInfo = await resolveYtStreamInfo(videoId, quality);
+    if (ytInfo.ok) {
+      return {
+        ok: true,
+        source: 'ytm',
+        streamUrl: `/api/yt/stream?videoId=${encodeURIComponent(videoId)}&quality=${encodeURIComponent(quality)}`,
+        mimeType: ytInfo.mimeType,
+        bitrate: ytInfo.bitrate,
+        durationSeconds: ytInfo.durationSeconds
+      };
+    }
+  }
+
+  if (title) {
+    const saavnHit = await matchSaavnFullAudio({ title, artist, album, durationMs, quality });
+    if (saavnHit?.ok && saavnHit.streamUrl) {
+      return saavnHit;
+    }
+  }
+
+  return {
+    ok: false,
+    fallback: 'iframe',
+    status: ytInfo.status,
+    reason: ytInfo.reason || 'Audio stream unavailable'
+  };
 }

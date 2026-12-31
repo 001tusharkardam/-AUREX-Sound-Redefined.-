@@ -256,9 +256,9 @@ public class AurexPlaybackService extends MediaSessionService {
         notificationProvider.setSmallIcon(R.drawable.ic_stat_aurex);
         setMediaNotificationProvider(notificationProvider);
 
-        // Configure HTTP + Disk Cache DataSource for fast replay, seeking & offline support
+        // Configure HTTP + Disk Cache DataSource compatible with YouTube & Saavn CDN streams
         DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
-                .setUserAgent("AUREX-Music/1.0 (Android)")
+                .setUserAgent("com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)")
                 .setConnectTimeoutMs(10000)
                 .setReadTimeoutMs(15000)
                 .setAllowCrossProtocolRedirects(true);

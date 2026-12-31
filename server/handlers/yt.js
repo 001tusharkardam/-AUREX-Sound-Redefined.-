@@ -3,6 +3,7 @@ import {
   browseYtCollection,
   getYtNextRadio,
   getYtSuggestions,
+  resolveBestPlayableAudio,
   resolveYtStreamInfo,
   searchYtMusic
 } from '../lib/ytMusic.js';
@@ -121,23 +122,20 @@ export async function handleYtAction(action, req, res) {
 
     if (action === 'resolve' && req.method === 'GET') {
       const videoId = getQueryParam(req, 'videoId');
+      const title = getQueryParam(req, 'title');
+      const artist = getQueryParam(req, 'artist');
+      const album = getQueryParam(req, 'album');
+      const durationMs = Number(getQueryParam(req, 'durationMs')) || 0;
       const quality = getQueryParam(req, 'quality') || '320kbps';
-      const info = await resolveYtStreamInfo(videoId, quality);
-      if (!info.ok) {
-        return sendJson(res, 200, {
-          ok: false,
-          fallback: 'iframe',
-          status: info.status,
-          reason: info.reason
-        });
-      }
-      return sendJson(res, 200, {
-        ok: true,
-        streamUrl: `/api/yt/stream?videoId=${encodeURIComponent(videoId)}&quality=${encodeURIComponent(quality)}`,
-        mimeType: info.mimeType,
-        bitrate: info.bitrate,
-        durationSeconds: info.durationSeconds
+      const info = await resolveBestPlayableAudio({
+        videoId,
+        title,
+        artist,
+        album,
+        durationMs,
+        quality
       });
+      return sendJson(res, 200, info);
     }
 
     if (action === 'stream' && req.method === 'GET') {
