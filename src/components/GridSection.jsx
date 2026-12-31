@@ -5,7 +5,7 @@ import { usePlayer } from '../context/PlayerContext';
 const FALLBACK_ART = '/aurex-logo.png';
 
 export default function GridSection({ items, type = 'albums', title = 'Albums' }) {
-  const { handleSearch, playTrack } = usePlayer();
+  const { handleSearch, playTrack, openCollection } = usePlayer();
 
   if (!items || items.length === 0) return null;
 
@@ -51,6 +51,8 @@ export default function GridSection({ items, type = 'albums', title = 'Albums' }
                 onClick={() => {
                   if (item.songs && item.songs.length > 0) {
                     playTrack(item.songs[0], item.songs, { keepQueue: true, sourceName: item.title });
+                  } else if (openCollection) {
+                    openCollection(item);
                   } else {
                     handleSearch(item.searchTerm || item.title);
                   }
@@ -82,7 +84,13 @@ export default function GridSection({ items, type = 'albums', title = 'Albums' }
             <div
               key={item.id || idx}
               className="album-card"
-              onClick={() => handleSearch(item.title)}
+              onClick={() => {
+                if (item.browseId && openCollection) {
+                  openCollection(item);
+                } else {
+                  handleSearch(item.title);
+                }
+              }}
             >
               <div className="card-thumb-wrap">
                 <img

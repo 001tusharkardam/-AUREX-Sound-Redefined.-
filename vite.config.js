@@ -5,6 +5,7 @@ import dotenv from 'dotenv'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 import { handleAuthAction } from './server/handlers/auth.js'
+import { handleYtAction } from './server/handlers/yt.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -17,18 +18,22 @@ function loadEnvIntoProcess() {
   }
 }
 
-function aurexAuthDevMiddleware() {
+function aurexApiDevMiddleware() {
   return {
-    name: 'aurex-auth-dev-middleware',
+    name: 'aurex-api-dev-middleware',
     configureServer(server) {
       loadEnvIntoProcess()
       server.middlewares.use(async (req, res, next) => {
         const cleanPath = (req.url || '').split('?')[0]
-        if (!cleanPath.startsWith('/api/auth/')) {
-          return next()
+        if (cleanPath.startsWith('/api/auth/')) {
+          const action = cleanPath.slice('/api/auth/'.length).replace(/\/+$/, '')
+          return handleAuthAction(action, req, res)
         }
-        const action = cleanPath.slice('/api/auth/'.length).replace(/\/+$/, '')
-        return handleAuthAction(action, req, res)
+        if (cleanPath.startsWith('/api/yt/')) {
+          const action = cleanPath.slice('/api/yt/'.length).replace(/\/+$/, '')
+          return handleYtAction(action, req, res)
+        }
+        return next()
       })
     }
   }
@@ -50,7 +55,7 @@ function copyReleaseApkOnVercel() {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), aurexAuthDevMiddleware(), copyReleaseApkOnVercel()],
+  plugins: [react(), aurexApiDevMiddleware(), copyReleaseApkOnVercel()],
   server: {
     proxy: {
       '/api/saavn': {

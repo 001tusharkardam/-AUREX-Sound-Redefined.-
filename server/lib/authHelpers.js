@@ -97,11 +97,13 @@ export function sanitizeTrack(raw) {
   const durationMs = Number(raw.durationMs);
   return {
     id: String(raw.id).slice(0, 120),
+    youtubeId: raw.youtubeId ? String(raw.youtubeId).slice(0, 40) : '',
+    trackId: raw.trackId ? String(raw.trackId).slice(0, 80) : '',
     title: String(raw.title || 'Unknown Track').slice(0, 200),
     artist: String(raw.artist || 'Unknown Artist').slice(0, 200),
     album: String(raw.album || '').slice(0, 200),
     artwork: String(raw.artwork || '').slice(0, 500),
-    audioUrl: String(raw.audioUrl || '').slice(0, 800),
+    audioUrl: String(raw.audioUrl || '').slice(0, 1600),
     maxBitrate: String(raw.maxBitrate || '320kbps').slice(0, 20),
     duration: String(raw.duration || '').slice(0, 20),
     durationMs: Number.isFinite(durationMs) && durationMs > 0 ? Math.floor(durationMs) : 0,

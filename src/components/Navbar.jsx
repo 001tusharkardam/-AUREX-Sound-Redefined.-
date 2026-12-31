@@ -4,6 +4,7 @@ import {
   Mic,
   MicOff,
   X,
+  Clock,
   CheckCircle2,
   SlidersHorizontal,
   LogOut,
@@ -14,7 +15,20 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
+import { fetchSearchSuggestions } from '../services/musicApi';
 import { AurexAudio, isNativeAndroidAudio } from '../services/nativeAudio';
+
+const RECENT_SEARCHES_KEY = 'aurex_recent_searches';
+
+function loadRecentSearches() {
+  try {
+    const raw = localStorage.getItem(RECENT_SEARCHES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter(s => typeof s === 'string' && s.trim()).slice(0, 6) : [];
+  } catch {
+    return [];
+  }
+}
 
 export default function Navbar() {
   const { user, isAuthenticated, openAuthModal, logout, refreshCloudProfile } = useAuth();
@@ -31,7 +45,10 @@ export default function Navbar() {
     showToast
   } = usePlayer();
   const [localQuery, setLocalQuery] = useState(searchQuery);
+  const [prevPropQuery, setPrevPropQuery] = useState(searchQuery);
   const [isFocused, setIsFocused] = useState(false);
+  const [liveSuggestions, setLiveSuggestions] = useState([]);
+  const [recentSearches, setRecentSearches] = useState(() => loadRecentSearches());
   const [isListening, setIsListening] = useState(false);
   const [speechTranscript, setSpeechTranscript] = useState('');
   const [voiceNotice, setVoiceNotice] = useState('');
@@ -42,11 +59,42 @@ export default function Navbar() {
   const navRightRef = useRef(null);
   const recognitionRef = useRef(null);
   const searchDebounceRef = useRef(null);
+  const suggestDebounceRef = useRef(null);
+  const suggestAbortRef = useRef(null);
   const transcriptRef = useRef('');
 
-  useEffect(() => {
+  if (searchQuery !== prevPropQuery) {
+    setPrevPropQuery(searchQuery);
     setLocalQuery(searchQuery);
-  }, [searchQuery]);
+  }
+
+  const saveRecentSearch = (term) => {
+    const clean = String(term || '').trim();
+    if (clean.length < 2) return;
+    setRecentSearches(prev => {
+      const next = [clean, ...prev.filter(s => s.toLowerCase() !== clean.toLowerCase())].slice(0, 6);
+      try {
+        localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const removeRecentSearch = (e, term) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setRecentSearches(prev => {
+      const next = prev.filter(s => s !== term);
+      try {
+        localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   // Close dropdown popovers on outside click
   useEffect(() => {
@@ -62,6 +110,14 @@ export default function Navbar() {
   useEffect(() => {
     return () => {
       if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+      if (suggestDebounceRef.current) clearTimeout(suggestDebounceRef.current);
+      if (suggestAbortRef.current) {
+        try {
+          suggestAbortRef.current.abort();
+        } catch {
+          // ignore
+        }
+      }
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort();
@@ -72,9 +128,38 @@ export default function Navbar() {
     };
   }, []);
 
+  const triggerSuggestions = (val) => {
+    if (suggestDebounceRef.current) clearTimeout(suggestDebounceRef.current);
+    if (suggestAbortRef.current) {
+      try {
+        suggestAbortRef.current.abort();
+      } catch {
+        // ignore
+      }
+    }
+    const clean = String(val || '').trim();
+    if (clean.length < 2) {
+      setLiveSuggestions([]);
+      return;
+    }
+    suggestDebounceRef.current = setTimeout(async () => {
+      const controller = new AbortController();
+      suggestAbortRef.current = controller;
+      try {
+        const list = await fetchSearchSuggestions(clean, { signal: controller.signal });
+        if (!controller.signal.aborted && Array.isArray(list)) {
+          setLiveSuggestions(list.slice(0, 7));
+        }
+      } catch {
+        // ignore aborted suggestion fetch
+      }
+    }, 120);
+  };
+
   const onChangeInput = (e) => {
     const val = e.target.value;
     setLocalQuery(val);
+    triggerSuggestions(val);
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
     if (!val.trim()) {
       handleSearch('');
@@ -82,12 +167,14 @@ export default function Navbar() {
     }
     searchDebounceRef.current = setTimeout(() => {
       handleSearch(val);
-    }, 280);
+    }, 240);
   };
 
   const handleSearchKeyDown = (e) => {
     if (e.key === 'Enter' && localQuery.trim()) {
       if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+      if (suggestDebounceRef.current) clearTimeout(suggestDebounceRef.current);
+      saveRecentSearch(localQuery);
       handleSearch(localQuery);
       setIsFocused(false);
     }
@@ -95,6 +182,8 @@ export default function Navbar() {
 
   const handleClear = () => {
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    if (suggestDebounceRef.current) clearTimeout(suggestDebounceRef.current);
+    setLiveSuggestions([]);
     setLocalQuery('');
     handleSearch('');
     if (searchInputRef.current) {
@@ -114,6 +203,7 @@ export default function Navbar() {
       .trim();
 
     const finalQuery = cleanText || text;
+    saveRecentSearch(finalQuery);
     setLocalQuery(finalQuery);
     handleSearch(finalQuery, wantsDirectPlay);
     setIsListening(false);
@@ -244,19 +334,10 @@ export default function Navbar() {
     }
   };
 
-  const suggestions = [
-    'Kesariya Arijit Singh',
-    'Tauba Tauba Karan Aujla',
-    'O Maahi Dunki',
-    '52 Bars Karan Aujla',
-    'AP Dhillon Excuses',
-    'Starboy The Weeknd',
-    'Chaleya Arijit Singh',
-    'Heeriye Arijit Singh',
-    'Blinding Lights The Weeknd',
-    'Shayad Arijit Singh',
-    'Save Your Tears The Weeknd'
-  ].filter(s => s.toLowerCase().includes(localQuery.toLowerCase()) && localQuery.trim().length > 0);
+  const hasTypedQuery = localQuery.trim().length >= 2;
+  const dropdownItems = hasTypedQuery
+    ? liveSuggestions.map(text => ({ text, kind: 'suggest' }))
+    : recentSearches.map(text => ({ text, kind: 'recent' }));
 
   const initials = (user?.name || 'A')
     .split(/\s+/)
@@ -315,20 +396,39 @@ export default function Navbar() {
             <Mic size={18} />
           </button>
 
-          {/* Autocomplete Dropdown */}
-          {isFocused && suggestions.length > 0 && (
+          {/* Autocomplete & Recent Searches Dropdown */}
+          {isFocused && dropdownItems.length > 0 && (
             <div className="suggestions-dropdown glass-panel">
-              {suggestions.map((item, idx) => (
+              {!hasTypedQuery && (
+                <div className="suggestions-section-label">Recent Searches</div>
+              )}
+              {dropdownItems.map((entry, idx) => (
                 <div
-                  key={idx}
+                  key={`${entry.kind}-${entry.text}-${idx}`}
                   className="suggestion-item"
                   onMouseDown={() => {
-                    setLocalQuery(item);
-                    handleSearch(item);
+                    saveRecentSearch(entry.text);
+                    setLocalQuery(entry.text);
+                    handleSearch(entry.text);
+                    setIsFocused(false);
                   }}
                 >
-                  <Search size={14} className="sug-icon" />
-                  <span>{item}</span>
+                  <div className="suggestion-item-main">
+                    {entry.kind === 'recent'
+                      ? <Clock size={14} className="sug-icon" />
+                      : <Search size={14} className="sug-icon" />}
+                    <span>{entry.text}</span>
+                  </div>
+                  {entry.kind === 'recent' && (
+                    <button
+                      type="button"
+                      className="suggestion-remove-btn"
+                      title="Remove recent search"
+                      onMouseDown={(e) => removeRecentSearch(e, entry.text)}
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -491,30 +591,21 @@ export default function Navbar() {
               </button>
             )}
 
-            <div className="voice-quick-chips">
-              <span className="voice-try-label">Try speaking:</span>
-              <button
-                type="button"
-                className="voice-chip-btn"
-                onClick={() => executeVoiceQuery('play Arijit Singh Kesariya')}
-              >
-                Play Kesariya
-              </button>
-              <button
-                type="button"
-                className="voice-chip-btn"
-                onClick={() => executeVoiceQuery('play Tauba Tauba')}
-              >
-                Play Tauba Tauba
-              </button>
-              <button
-                type="button"
-                className="voice-chip-btn"
-                onClick={() => executeVoiceQuery('Diljit Dosanjh')}
-              >
-                Diljit Dosanjh
-              </button>
-            </div>
+            {recentSearches.length > 0 && (
+              <div className="voice-quick-chips">
+                <span className="voice-try-label">Recent:</span>
+                {recentSearches.slice(0, 3).map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    className="voice-chip-btn"
+                    onClick={() => executeVoiceQuery(item)}
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
