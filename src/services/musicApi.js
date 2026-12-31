@@ -586,8 +586,8 @@ export async function resolveTrackStream(track, quality = '320kbps', options = {
     return { mode: 'audio', url: fallbackUrl };
   }
 
-  // Web Browser: if Vercel IP was recently bot-gated by YouTube, jump directly to YouTubeEngine IFrame (0ms delay!)
-  if (Date.now() < webStreamProxyDisabledUntil) {
+  // Web Browser: if Vercel IP was recently bot-gated or running on public Vercel edge, jump synchronously to YouTubeEngine IFrame (0ms delay!)
+  if (shouldUseWebIframeSync(track)) {
     return { mode: 'iframe', videoId };
   }
 
@@ -613,6 +613,16 @@ export async function resolveTrackStream(track, quality = '320kbps', options = {
     webStreamProxyDisabledUntil = Date.now() + 5 * 60 * 1000;
   }
   return { mode: 'iframe', videoId };
+}
+
+export function shouldUseWebIframeSync(track) {
+  if (!track || !track.youtubeId) return false;
+  if (typeof window === 'undefined') return false;
+  if (Capacitor.isNativePlatform()) return false;
+  if (Date.now() < webStreamProxyDisabledUntil) return true;
+  const host = String(window.location?.hostname || '').toLowerCase();
+  if (host.endsWith('.vercel.app')) return true;
+  return false;
 }
 
 export function markWebStreamProxyUnavailable() {

@@ -9,6 +9,7 @@ import {
   getCanonicalTitle,
   resolveStreamUrlByQuality,
   resolveTrackStream,
+  shouldUseWebIframeSync,
   warmYtUpcomingStreams,
   clearCachedYtmStream,
   markWebStreamProxyUnavailable,
@@ -1306,6 +1307,8 @@ export function PlayerProvider({ children }) {
     const existingUrl = preparedTrack.audioUrl;
     if (existingUrl && !badUrlsRef.current.has(existingUrl) && !preparedTrack.youtubeId) {
       startAudioPlayback(existingUrl, savedQueue, savedIndex);
+    } else if (!isNative && preparedTrack.youtubeId && shouldUseWebIframeSync(preparedTrack)) {
+      startWebIframePlayback(preparedTrack.youtubeId);
     } else if (preparedTrack.youtubeId) {
       if (!isNative && audio && !audio.paused) {
         audio.pause();

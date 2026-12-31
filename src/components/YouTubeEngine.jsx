@@ -360,11 +360,11 @@ export default function YouTubeEngine({
       aria-hidden="true"
       style={{
         position: 'fixed',
-        bottom: -400,
-        left: -400,
+        bottom: 0,
+        right: 0,
         width: 240,
         height: 135,
-        opacity: 0.01,
+        opacity: 0.004,
         pointerEvents: 'none',
         overflow: 'hidden',
         zIndex: -1
