@@ -315,10 +315,14 @@ function scoreSaavnCandidates(candidates, { normTitle, artTokens, cleanAlbum, du
       const rawLower = rawTitle.toLowerCase();
       const st = normSaavnText(rawTitle);
       const sAlb = normSaavnText(s.more_info?.album || s.album || '');
-      const sArt = normSaavnText(
-        s.more_info?.artistMap?.artists?.map(x => x.name).join(' ') ||
+      const artistList = [
+        ...(s.more_info?.artistMap?.primary_artists || []).map(x => x.name),
+        ...(s.more_info?.artistMap?.featured_artists || []).map(x => x.name),
+        ...(s.more_info?.artistMap?.artists || []).map(x => x.name),
+        s.more_info?.singers || '',
         s.more_info?.music || ''
-      );
+      ].filter(Boolean).join(' ');
+      const sArt = normSaavnText(artistList);
       const sDur = Number(s.more_info?.duration) || 0;
 
       let score = 0;
@@ -386,13 +390,14 @@ export async function matchSaavnFullAudio({ title = '', artist = '', album = '',
   const cached = getFreshCache(saavnMatchCache, cacheKey);
   if (cached) return cached;
 
-  const saavnHeaders = {
-    'User-Agent': YTM_WEB_USER_AGENT,
-    Accept: 'application/json'
-  };
+  const saavnHeaders = {};
+
+  const fromMatch = /\(\s*from\s+["']?([^"')]+)["']?\s*\)/i.exec(String(title || ''));
+  const movieToken = fromMatch?.[1] ? normSaavnText(fromMatch[1]) : '';
 
   const searchQueries = [...new Set([
     `${normTitle} ${firstArtist}`.trim(),
+    movieToken ? `${normTitle} ${movieToken}`.trim() : null,
     (cleanAlbum && cleanAlbum !== normTitle) ? `${normTitle} ${cleanAlbum}`.trim() : null,
     normTitle
   ].filter(Boolean))].slice(0, 3);
@@ -402,7 +407,7 @@ export async function matchSaavnFullAudio({ title = '', artist = '', album = '',
       fetchJsonSafe(
         `https://www.jiosaavn.com/api.php?__call=autocomplete.get&_format=json&_marker=0&cc=in&includeMetaTags=1&query=${encodeURIComponent(q)}`,
         saavnHeaders,
-        2800
+        4200
       )
     )
   );
@@ -432,7 +437,7 @@ export async function matchSaavnFullAudio({ title = '', artist = '', album = '',
     const det = await fetchJsonSafe(
       `https://www.jiosaavn.com/api.php?__call=song.getDetails&_format=json&_marker=0&api_version=4&ctx=web6dot0&pids=${encodeURIComponent(pidList.join(','))}`,
       saavnHeaders,
-      2800
+      4200
     );
     for (const s of (det?.songs || [])) {
       if (s?.id && s?.more_info?.encrypted_media_url) dedupMap.set(s.id, s);
@@ -489,32 +494,37 @@ export async function resolveBestPlayableAudio({
   durationMs = 0,
   quality = '320kbps'
 }) {
-  let ytInfo = { ok: false, status: 'SKIPPED_GATED', reason: 'Host IP bot-gated' };
-  if (Date.now() >= ytPlayerGatedUntil && /^[a-zA-Z0-9_-]{11}$/.test(String(videoId || '').trim())) {
-    ytInfo = await resolveYtStreamInfo(videoId, quality);
-    if (ytInfo.ok) {
-      return {
-        ok: true,
-        source: 'ytm',
-        streamUrl: `/api/yt/stream?videoId=${encodeURIComponent(videoId)}&quality=${encodeURIComponent(quality)}`,
-        mimeType: ytInfo.mimeType,
-        bitrate: ytInfo.bitrate,
-        durationSeconds: ytInfo.durationSeconds
-      };
-    }
+  const canTryYtDirect =
+    Date.now() >= ytPlayerGatedUntil &&
+    /^[a-zA-Z0-9_-]{11}$/.test(String(videoId || '').trim());
+
+  const [ytRes, saavnRes] = await Promise.allSettled([
+    canTryYtDirect ? resolveYtStreamInfo(videoId, quality) : Promise.resolve({ ok: false, status: 'SKIPPED_GATED' }),
+    title ? matchSaavnFullAudio({ title, artist, album, durationMs, quality }) : Promise.resolve(null)
+  ]);
+
+  const ytInfo = ytRes.status === 'fulfilled' ? ytRes.value : { ok: false, status: 'ERROR' };
+  const saavnHit = saavnRes.status === 'fulfilled' ? saavnRes.value : null;
+
+  if (ytInfo?.ok) {
+    return {
+      ok: true,
+      source: 'ytm',
+      streamUrl: `/api/yt/stream?videoId=${encodeURIComponent(videoId)}&quality=${encodeURIComponent(quality)}`,
+      mimeType: ytInfo.mimeType,
+      bitrate: ytInfo.bitrate,
+      durationSeconds: ytInfo.durationSeconds
+    };
   }
 
-  if (title) {
-    const saavnHit = await matchSaavnFullAudio({ title, artist, album, durationMs, quality });
-    if (saavnHit?.ok && saavnHit.streamUrl) {
-      return saavnHit;
-    }
+  if (saavnHit?.ok && saavnHit.streamUrl) {
+    return saavnHit;
   }
 
   return {
     ok: false,
     fallback: 'iframe',
-    status: ytInfo.status,
-    reason: ytInfo.reason || 'Audio stream unavailable'
+    status: ytInfo?.status || 'UNAVAILABLE',
+    reason: ytInfo?.reason || 'Audio stream unavailable'
   };
 }
