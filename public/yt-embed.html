@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AUREX Player</title>
+  <style>
+    html, body, #player { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+  </style>
+</head>
+<body>
+  <div id="player"></div>
+  <script>
+    (function () {
+      var player = null;
+      var ready = false;
+      var active = false;
+      var wantPlaying = false;
+      var pendingLoad = null;
+      var ticker = null;
+
+      function emit(type, payload) {
+        try {
+          window.parent.postMessage({ source: 'aurex-yt-embed', type: type, payload: payload || {} }, '*');
+        } catch (e) {}
+      }
+
+      function stopTicker() {
+        if (ticker) {
+          clearInterval(ticker);
+          ticker = null;
+        }
+      }
+
+      function startTicker() {
+        stopTicker();
+        ticker = setInterval(function () {
+          if (!player || !ready || !active) return;
+          try {
+            var cur = typeof player.getCurrentTime === 'function' ? player.getCurrentTime() : 0;
+            var dur = typeof player.getDuration === 'function' ? player.getDuration() : 0;
+            emit('progress', {
+              currentTime: isFinite(cur) ? cur : 0,
+              duration: isFinite(dur) && dur > 0 ? dur : 0
+            });
+          } catch (e) {}
+        }, 250);
+      }
+
+      function execLoad(cmd) {
+        if (!player || !ready) {
+          pendingLoad = cmd;
+          return;
+        }
+        active = true;
+        wantPlaying = Boolean(cmd.autoPlay);
+        try {
+          if (typeof player.setVolume === 'function') {
+            if (cmd.muted) player.mute();
+            else {
+              player.unMute();
+              player.setVolume(Math.round(Math.max(0, Math.min(1, cmd.volume || 0.85)) * 100));
+            }
+          }
+          if (cmd.playbackRate && typeof player.setPlaybackRate === 'function') {
+            player.setPlaybackRate(cmd.playbackRate);
+          }
+          if (cmd.autoPlay) {
+            player.loadVideoById({ videoId: cmd.videoId, startSeconds: Math.max(0, cmd.startSec || 0) });
+          } else {
+            player.cueVideoById({ videoId: cmd.videoId, startSeconds: Math.max(0, cmd.startSec || 0) });
+          }
+        } catch (e) {
+          emit('error', { code: -1 });
+        }
+      }
+
+      window.addEventListener('message', function (ev) {
+        var msg = ev.data;
+        if (!msg || msg.target !== 'aurex-yt-embed') return;
+        var cmd = msg.cmd;
+        var p = msg.payload || {};
+        if (cmd === 'load') {
+          execLoad(p);
+        } else if (cmd === 'play') {
+          active = true;
+          wantPlaying = true;
+          if (player && ready && typeof player.playVideo === 'function') player.playVideo();
+        } else if (cmd === 'pause') {
+          wantPlaying = false;
+          stopTicker();
+          if (player && ready && typeof player.pauseVideo === 'function') player.pauseVideo();
+        } else if (cmd === 'stop') {
+          active = false;
+          wantPlaying = false;
+          pendingLoad = null;
+          stopTicker();
+          if (player && ready && typeof player.stopVideo === 'function') player.stopVideo();
+        } else if (cmd === 'seekTo') {
+          if (player && ready && typeof player.seekTo === 'function') {
+            player.seekTo(Math.max(0, Number(p.seconds) || 0), true);
+          }
+        } else if (cmd === 'setVolume') {
+          if (player && ready) {
+            if (p.muted || (p.volume || 0) <= 0) player.mute();
+            else {
+              player.unMute();
+              player.setVolume(Math.round(Math.max(0, Math.min(1, p.volume)) * 100));
+            }
+          }
+        } else if (cmd === 'setPlaybackRate') {
+          if (player && ready && typeof player.setPlaybackRate === 'function') {
+            player.setPlaybackRate(p.rate || 1);
+          }
+        }
+      });
+
+      window.onYouTubeIframeAPIReady = function () {
+        player = new YT.Player('player', {
+          width: '100%',
+          height: '100%',
+          playerVars: {
+            autoplay: 0,
+            controls: 0,
+            disablekb: 1,
+            fs: 0,
+            iv_load_policy: 3,
+            modestbranding: 1,
+            playsinline: 1,
+            rel: 0,
+            enablejsapi: 1,
+            origin: window.location.origin
+          },
+          events: {
+            onReady: function () {
+              ready = true;
+              emit('ready');
+              if (pendingLoad) {
+                var next = pendingLoad;
+                pendingLoad = null;
+                execLoad(next);
+              }
+            },
+            onStateChange: function (event) {
+              if (!active) return;
+              var state = event.data;
+              var cur = typeof player.getCurrentTime === 'function' ? player.getCurrentTime() : 0;
+              var dur = typeof player.getDuration === 'function' ? player.getDuration() : 0;
+              if (state === YT.PlayerState.PLAYING) {
+                wantPlaying = true;
+                startTicker();
+                emit('stateChange', { isPlaying: true, isBuffering: false, currentTime: cur || 0, duration: dur > 0 ? dur : 0 });
+              } else if (state === YT.PlayerState.BUFFERING) {
+                emit('stateChange', { isPlaying: true, isBuffering: true, currentTime: cur || 0, duration: dur > 0 ? dur : 0 });
+              } else if (state === YT.PlayerState.PAUSED) {
+                wantPlaying = false;
+                stopTicker();
+                emit('stateChange', { isPlaying: false, isBuffering: false, currentTime: cur || 0, duration: dur > 0 ? dur : 0 });
+              } else if (state === YT.PlayerState.ENDED) {
+                wantPlaying = false;
+                stopTicker();
+                emit('ended');
+              } else if (state === YT.PlayerState.CUED && wantPlaying) {
+                try { player.playVideo(); } catch (e) {}
+              }
+            },
+            onError: function (event) {
+              if (!active) return;
+              stopTicker();
+              emit('error', { code: event && event.data });
+            }
+          }
+        });
+      };
+
+      var tag = document.createElement('script');
+      tag.src = 'https://www.youtube.com/iframe_api';
+      tag.async = true;
+      tag.onerror = function () { emit('error', { code: -2 }); };
+      document.head.appendChild(tag);
+    })();
+  </script>
+</body>
+</html>

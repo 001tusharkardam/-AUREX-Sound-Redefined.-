@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aurex-music-v10';
+const CACHE_NAME = 'aurex-music-v11';
 const IMAGE_CACHE = 'aurex-art-v1';
 const AUDIO_CACHE = 'aurex-audio-v1';
 const MAX_AUDIO_CACHE = 12;
@@ -15,6 +15,14 @@ const STATIC_ASSETS = [
 ];
 
 const pendingAudioFetches = new Set();
+const cachedAudioUrls = new Set();
+
+caches.open(AUDIO_CACHE)
+  .then((cache) => cache.keys())
+  .then((keys) => {
+    for (const k of keys) cachedAudioUrls.add(k.url);
+  })
+  .catch(() => {});
 
 async function enforceCacheLimit(cacheName, maxEntries) {
   try {
@@ -23,6 +31,7 @@ async function enforceCacheLimit(cacheName, maxEntries) {
     if (keys.length >= maxEntries) {
       const removeCount = keys.length - maxEntries + 1;
       for (let i = 0; i < removeCount; i++) {
+        if (cacheName === AUDIO_CACHE) cachedAudioUrls.delete(keys[i].url);
         await cache.delete(keys[i]);
       }
     }
@@ -94,12 +103,16 @@ async function precacheAudioUrl(url) {
   try {
     const cache = await caches.open(AUDIO_CACHE);
     const existing = await cache.match(url);
-    if (existing) return;
+    if (existing) {
+      cachedAudioUrls.add(url);
+      return;
+    }
 
     const resp = await fetch(url, { mode: 'cors' });
     if (resp && resp.ok && resp.status === 200) {
       await enforceCacheLimit(AUDIO_CACHE, MAX_AUDIO_CACHE);
       await cache.put(url, resp);
+      cachedAudioUrls.add(url);
     }
   } catch {
     // ignore background precache failures on slow/offline links
@@ -143,9 +156,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Bypass live search / metadata / lyrics API calls, signed YTM streams, and APK downloads
+  // Bypass live search / metadata / lyrics API calls, embed bridge, signed YTM streams, and APK downloads
   if (
     url.pathname.startsWith('/api/') ||
+    url.pathname === '/yt-embed.html' ||
     url.pathname.toLowerCase().endsWith('.apk') ||
     url.hostname.includes('lrclib.net') ||
     url.hostname.includes('itunes.apple.com') ||
@@ -161,14 +175,16 @@ self.addEventListener('fetch', (event) => {
     url.hostname.includes('aac.saavncdn.com') ||
     /\.(mp4|m4a|mp3|aac|webm)$/i.test(url.pathname);
 
-  // Audio playback requests: serve instantly with 206 byte ranges if cached offline, otherwise stream directly from network
+  // Audio playback requests: only intercept when offline or pre-cached; otherwise let native Chrome range streaming handle background playback directly
   if (isAudioRequest) {
-    if (event.request.headers.has('range') || event.request.destination === 'audio') {
+    const isOffline = typeof self.navigator !== 'undefined' && self.navigator.onLine === false;
+    if (cachedAudioUrls.has(url.href) || isOffline) {
       event.respondWith(
         caches.open(AUDIO_CACHE)
           .then(async (cache) => {
             const cached = await cache.match(url.href);
             if (cached) {
+              cachedAudioUrls.add(url.href);
               return serveAudioWithRange(event.request, cached);
             }
             return fetch(event.request);

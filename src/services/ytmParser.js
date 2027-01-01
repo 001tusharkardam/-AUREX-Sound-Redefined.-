@@ -737,6 +737,111 @@ export function parseYtmTypedTab(tabData, type = 'songs', query = '') {
   };
 }
 
+export function normMatchText(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&#039;/g, "'")
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function buildSaavnSearchQueries({ title = '', artist = '', album = '' }) {
+  const normTitle = normMatchText(title);
+  if (!normTitle || normTitle.length < 2) return [];
+  const firstArtist = normMatchText(String(artist || '').split(/[,&]/)[0]);
+  const cleanAlbum = normMatchText(album);
+  const fromMatch = /\(\s*from\s+["']?([^"')]+)["']?\s*\)/i.exec(String(title || ''));
+  const movieToken = fromMatch?.[1] ? normMatchText(fromMatch[1]) : '';
+  return [...new Set([
+    `${normTitle} ${firstArtist}`.trim(),
+    movieToken ? `${normTitle} ${movieToken}`.trim() : null,
+    (cleanAlbum && cleanAlbum !== normTitle) ? `${normTitle} ${cleanAlbum}`.trim() : null,
+    normTitle
+  ].filter(Boolean))].slice(0, 3);
+}
+
+export function scoreSaavnSongMatch(candidates = [], { title = '', artist = '', album = '', durationMs = 0 }) {
+  const normTitle = normMatchText(title);
+  if (!normTitle) return null;
+  const cleanAlbum = normMatchText(album);
+  const durSec = Math.round((Number(durationMs) || 0) / 1000);
+  const wantWords = normTitle.split(' ').filter(Boolean);
+  const artTokens = normMatchText(artist).split(' ').filter(w => w.length >= 3 && !/^(various|artists?|unknown)$/.test(w));
+  const spamRe = /\b(lofi|lo fi|slowed|reverb|remix|mashup|8d|cover|karaoke|instrumental|unplugged|ringtone|flip)\b/;
+  const variantRe = /\b(piano|version|reprise|sad version|male version|female version|lullaby)\b/;
+  const queryHasSpam = spamRe.test(normTitle);
+  const queryHasVariant = variantRe.test(normTitle);
+
+  const ranked = candidates
+    .filter(s => s?.more_info?.encrypted_media_url)
+    .map(s => {
+      const rawTitle = String(s.title || s.song || '').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+      const rawLower = rawTitle.toLowerCase();
+      const st = normMatchText(rawTitle);
+      const sAlb = normMatchText(s.more_info?.album || s.album || '');
+      const artistList = [
+        ...(s.more_info?.artistMap?.primary_artists || []).map(x => x.name),
+        ...(s.more_info?.artistMap?.featured_artists || []).map(x => x.name),
+        ...(s.more_info?.artistMap?.artists || []).map(x => x.name),
+        s.more_info?.singers || '',
+        s.more_info?.music || ''
+      ].filter(Boolean).join(' ');
+      const sArt = normMatchText(artistList);
+      const sDur = Number(s.more_info?.duration) || 0;
+
+      let score = 0;
+      if (!st) return { s, score: -999, artHits: 0, sDur };
+      if (st === normTitle) score += 160;
+      else if (st.startsWith(normTitle + ' ')) score += 55 - Math.min(40, (st.length - normTitle.length));
+      else if (normTitle.startsWith(st + ' ')) score += 70;
+      else if (st.includes(normTitle)) score += 45;
+      else {
+        const matchedWords = wantWords.filter(w => st.includes(w)).length;
+        if (wantWords.length > 0 && matchedWords === wantWords.length) score += 50;
+        else score -= 90;
+      }
+
+      const artHits = artTokens.filter(tok => sArt.includes(tok)).length;
+      if (artTokens.length > 0) {
+        if (artHits > 0) score += 50 + artHits * 20;
+        else score -= 75;
+      }
+
+      if (cleanAlbum && cleanAlbum !== normTitle && sAlb.includes(cleanAlbum)) {
+        score += 45;
+      }
+
+      if (!queryHasSpam && spamRe.test(rawLower)) score -= 140;
+      if (!queryHasVariant && variantRe.test(rawLower)) score -= 75;
+
+      if (sDur > 0 && sDur < 65) score -= 150;
+      if (durSec > 0 && sDur > 0) {
+        const diff = Math.abs(durSec - sDur);
+        if (diff <= 6) score += 75;
+        else if (diff <= 15) score += 45;
+        else if (diff <= 25) score += 15;
+        else if (durSec >= 120 && diff > 25) score -= 70;
+        else if (diff > 55) score -= 130;
+      }
+
+      return { s, score, artHits, sDur };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  const best = ranked[0];
+  if (!best || best.score < 155 || (artTokens.length > 0 && best.artHits === 0)) {
+    return null;
+  }
+  return best;
+}
+
 export function extractYtmConfigFromHtml(html) {
   if (!html || typeof html !== 'string') return { apiKey: '', visitorData: '', clientVersion: '' };
   const apiKey = (html.match(/"INNERTUBE_API_KEY":"([^"]+)"/) || [])[1] || '';

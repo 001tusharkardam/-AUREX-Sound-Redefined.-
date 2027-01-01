@@ -248,6 +248,7 @@ export function PlayerProvider({ children }) {
   const likedTracksRef = useRef(likedTracks);
   const userPlaylistsRef = useRef(userPlaylists);
   const historyRef = useRef(history);
+  const didWarmInitialHistoryRef = useRef(false);
   useEffect(() => { likedTracksRef.current = likedTracks; }, [likedTracks]);
   useEffect(() => { userPlaylistsRef.current = userPlaylists; }, [userPlaylists]);
   useEffect(() => { historyRef.current = history; }, [history]);
@@ -1319,6 +1320,7 @@ export function PlayerProvider({ children }) {
       } else {
         audio.removeAttribute('crossorigin');
       }
+      audio.loop = false;
       audio.preload = 'auto';
       audio.src = playableUrl;
       audio.playbackRate = playbackRateRef.current;
@@ -1370,6 +1372,7 @@ export function PlayerProvider({ children }) {
         audio.pause();
       }
       if (audio) {
+        audio.loop = false;
         audio.removeAttribute('src');
         audio.load();
       }
@@ -1401,16 +1404,17 @@ export function PlayerProvider({ children }) {
     } else if (preparedTrack.youtubeId) {
       // Unlock HTML5 <audio> synchronously inside user gesture on Mobile Web so background playback is allowed after await
       if (!isNative && audio) {
-        if (!hasWebAudioUnlockedRef.current && audio.paused && (!audio.src || audio.src === '' || audio.src === 'about:blank')) {
+        if (audio.paused) {
           hasWebAudioUnlockedRef.current = true;
           try {
+            audio.loop = true;
             audio.src = SILENT_UNLOCK_WAV_URI;
             const unlockP = audio.play();
             if (unlockP && typeof unlockP.catch === 'function') unlockP.catch(() => {});
           } catch {
             // ignore unlock errors
           }
-        } else if (!audio.paused) {
+        } else {
           audio.pause();
         }
       }
@@ -1434,6 +1438,10 @@ export function PlayerProvider({ children }) {
         } else if (resolved?.mode === 'iframe' && resolved.videoId) {
           startIframePlayback(resolved.videoId);
         } else {
+          if (audio) {
+            audio.loop = false;
+            if (!audio.paused && audio.src === SILENT_UNLOCK_WAV_URI) audio.pause();
+          }
           clearSwitchGuard();
           setIsBuffering(false);
           setIsPlaying(false);
@@ -1445,6 +1453,10 @@ export function PlayerProvider({ children }) {
         if (preparedTrack.youtubeId) {
           startIframePlayback(preparedTrack.youtubeId);
         } else {
+          if (audio) {
+            audio.loop = false;
+            if (!audio.paused && audio.src === SILENT_UNLOCK_WAV_URI) audio.pause();
+          }
           clearSwitchGuard();
           setIsBuffering(false);
           setIsPlaying(false);
@@ -2499,6 +2511,16 @@ export function PlayerProvider({ children }) {
       window.removeEventListener('offline', onOffline);
     };
   }, [showToast]);
+
+  // Pre-warm top recent tracks so Home / Listen Again taps launch with 0ms delay on Mobile Web & APK
+  useEffect(() => {
+    if (didWarmInitialHistoryRef.current || !Array.isArray(history) || history.length === 0) return;
+    didWarmInitialHistoryRef.current = true;
+    const targets = history.slice(0, 4).filter(t => t?.youtubeId && !t?.audioUrl);
+    if (targets.length > 0) {
+      warmYtUpcomingStreams(targets, audioQualityRef.current).catch(() => {});
+    }
+  }, [history]);
 
   // Global Keyboard Shortcuts
   useEffect(() => {

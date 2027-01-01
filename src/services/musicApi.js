@@ -2,8 +2,6 @@ import CryptoJS from 'crypto-js';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import {
   YTM_WEB_REMIX_CLIENT,
-  YTM_IOS_CLIENT,
-  YTM_IOS_USER_AGENT,
   YTM_WEB_USER_AGENT,
   YTM_SEARCH_PARAMS,
   parseYtmSearchResponses,
@@ -12,7 +10,8 @@ import {
   parseYtmNextQueue,
   parseYtmBrowseTracks,
   extractYtmConfigFromHtml,
-  pickBestYtmAudioFormat
+  buildSaavnSearchQueries,
+  scoreSaavnSongMatch
 } from './ytmParser.js';
 
 const DEFAULT_ARTWORK = '/aurex-logo.png';
@@ -434,12 +433,11 @@ async function fetchJsonWithTimeout(url, timeoutMs = 4500, externalSignal = null
       : url.startsWith('/api/')
         ? `${NATIVE_API_ORIGIN}${url}`
         : url;
+    const isSaavn = url.startsWith('/api/saavn');
     try {
       const res = await CapacitorHttp.get({
         url: resolvedUrl,
-        headers: {
-          'User-Agent': YTM_WEB_USER_AGENT
-        },
+        headers: isSaavn ? {} : { 'User-Agent': YTM_WEB_USER_AGENT },
         connectTimeout: timeoutMs,
         readTimeout: timeoutMs
       });
@@ -555,11 +553,111 @@ async function getNativeYtmConfig() {
   return nativeYtmConfig;
 }
 
+async function resolveDirectSaavnStream(track, quality = '320kbps', externalSignal = null) {
+  const searchQueries = buildSaavnSearchQueries({
+    title: track?.title,
+    artist: track?.artist,
+    album: track?.album
+  });
+  if (searchQueries.length === 0) return null;
+
+  const autoResponses = await Promise.all(
+    searchQueries.map(q =>
+      fetchJsonWithTimeout(
+        `/api/saavn/api.php?__call=autocomplete.get&_format=json&_marker=0&cc=in&includeMetaTags=1&query=${encodeURIComponent(q)}`,
+        3200,
+        externalSignal
+      )
+    )
+  );
+  if (externalSignal?.aborted) return null;
+
+  const pids = new Set();
+  const albumIds = new Set();
+  for (const data of autoResponses) {
+    if (!data) continue;
+    for (const s of (data.songs?.data || [])) {
+      if (s?.id) pids.add(s.id);
+    }
+    for (const tq of (data.topquery?.data || [])) {
+      if (tq?.type === 'song' && tq.id) pids.add(tq.id);
+      if (tq?.type === 'album' && tq.id) albumIds.add(tq.id);
+    }
+    for (const a of (data.albums?.data || [])) {
+      for (const p of String(a?.more_info?.song_pids || '').split(',')) {
+        if (p.trim()) pids.add(p.trim());
+      }
+      if (a?.id) albumIds.add(a.id);
+    }
+  }
+
+  const dedupMap = new Map();
+  const pidList = [...pids].slice(0, 18);
+  if (pidList.length > 0) {
+    const det = await fetchJsonWithTimeout(
+      `/api/saavn/api.php?__call=song.getDetails&_format=json&_marker=0&api_version=4&ctx=web6dot0&pids=${encodeURIComponent(pidList.join(','))}`,
+      3200,
+      externalSignal
+    );
+    if (externalSignal?.aborted) return null;
+    for (const s of (det?.songs || [])) {
+      if (s?.id && s?.more_info?.encrypted_media_url) dedupMap.set(s.id, s);
+    }
+  }
+
+  const meta = {
+    title: track?.title,
+    artist: track?.artist,
+    album: track?.album,
+    durationMs: track?.durationMs
+  };
+  let best = scoreSaavnSongMatch([...dedupMap.values()], meta);
+
+  if ((!best || best.score < 185) && albumIds.size > 0) {
+    const alDets = await Promise.all(
+      [...albumIds].slice(0, 2).map(id =>
+        fetchJsonWithTimeout(
+          `/api/saavn/api.php?__call=content.getAlbumDetails&_format=json&_marker=0&cc=in&albumid=${encodeURIComponent(id)}`,
+          2200,
+          externalSignal
+        )
+      )
+    );
+    if (externalSignal?.aborted) return null;
+    for (const ad of alDets) {
+      for (const s of (ad?.list || [])) {
+        if (s?.id && s?.more_info?.encrypted_media_url) dedupMap.set(s.id, s);
+      }
+    }
+    best = scoreSaavnSongMatch([...dedupMap.values()], meta);
+  }
+
+  if (!best?.s?.more_info?.encrypted_media_url) return null;
+  const mi = best.s.more_info || best.s;
+  const supports320 = mi['320kbps'] !== 'false' && mi['320kbps'] !== false && mi['320kbps'] !== '0';
+  const targetBitrate = quality === '96kbps'
+    ? '96'
+    : quality === '160kbps'
+      ? '160'
+      : (supports320 ? '320' : '160');
+  const streamUrl = decryptSaavnUrl(mi.encrypted_media_url, targetBitrate);
+  if (!streamUrl || failedAudioProxyIds.has(streamUrl)) return null;
+
+  return {
+    mode: 'audio',
+    url: streamUrl,
+    durationSeconds: best.sDur || Math.round((Number(track?.durationMs) || 0) / 1000) || 0,
+    source: 'saavn',
+    maxBitrate: supports320 ? '320kbps' : '160kbps'
+  };
+}
+
 /**
  * Resolves a playable audio target for a track:
- * - Native Android: tries direct `googlevideo.com` AAC/MP4 via IOS_20, then falls back to `/api/yt/resolve` (320kbps Saavn CDN) and finally YouTube IFrame
- * - Web Browser (Phone & Desktop): calls `/api/yt/resolve` to get direct `audio/mp4` for native `<audio>` (enables background & lockscreen playback!),
- *   falling back per-track to YouTube IFrame only when a track has no direct MP4 audio source.
+ * - Native Android & Web Browser: resolves direct 320kbps MP4 (`aac.saavncdn.com`) via low-latency edge/direct lookup first (~150-400ms)
+ *   so ExoPlayer (APK) and native HTML5 `<audio>` (Mobile Web) stream reliably in the background and on the lockscreen;
+ * - Server fallback: calls `/api/yt/resolve` if direct matching returns nothing;
+ * - Final per-track fallback: YouTube IFrame (`yt-embed.html` on Native Android) only for tracks absent from direct MP4 sources.
  */
 export async function resolveTrackStream(track, quality = '320kbps', options = {}) {
   const { signal = null, skipDirectYtm = false } = options;
@@ -585,105 +683,44 @@ export async function resolveTrackStream(track, quality = '320kbps', options = {
   }
 
   const isNative = typeof window !== 'undefined' && Capacitor.isNativePlatform();
-  if (isNative) {
-    if (!skipDirectYtm) {
-      const cfg = await getNativeYtmConfig();
-      if (signal?.aborted) return { mode: 'none', url: '' };
 
-      const playerUrl = cfg.apiKey
-        ? `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(cfg.apiKey)}&prettyPrint=false`
-        : 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
-
-      try {
-        const res = await CapacitorHttp.post({
-          url: playerUrl,
-          headers: {
-            'Content-Type': 'application/json',
-            'User-Agent': YTM_IOS_USER_AGENT,
-            ...(cfg.visitorData ? { 'X-Goog-Visitor-Id': cfg.visitorData } : {})
-          },
-          data: {
-            context: {
-              client: {
-                ...YTM_IOS_CLIENT,
-                ...(cfg.visitorData ? { visitorData: cfg.visitorData } : {})
-              }
-            },
-            videoId,
-            contentCheckOk: true,
-            racyCheckOk: true
-          },
-          connectTimeout: 4500,
-          readTimeout: 4500
-        });
-
-        if (signal?.aborted) return { mode: 'none', url: '' };
-        const parsed = typeof res.data === 'string'
-          ? (() => { try { return JSON.parse(res.data); } catch { return null; } })()
-          : res.data;
-        const picked = pickBestYtmAudioFormat(parsed, quality);
-        if (picked.ok && picked.url) {
-          const result = {
-            mode: 'audio',
-            url: picked.url,
-            durationSeconds: picked.durationSeconds,
-            source: 'ytm'
-          };
-          setTimedCache(ytmStreamUrlCache, cacheKey, result, 3 * 60 * 60 * 1000);
-          return result;
-        }
-      } catch {
-        // Fall through to Vercel audio resolver (matches full-length 320kbps MP4!)
-      }
-    }
-
+  if (!skipDirectYtm) {
+    const directSaavn = await resolveDirectSaavnStream(track, quality, signal);
     if (signal?.aborted) return { mode: 'none', url: '' };
-    const serverRes = await fetchJsonWithTimeout(
-      `/api/yt/resolve?${buildResolveQueryParams(track, quality)}`,
-      4500,
-      signal
-    );
-    if (signal?.aborted) return { mode: 'none', url: '' };
-    if (serverRes?.ok && serverRes.streamUrl) {
-      const absUrl = serverRes.streamUrl.startsWith('/')
-        ? `${NATIVE_API_ORIGIN}${serverRes.streamUrl}`
-        : serverRes.streamUrl;
-      if (!failedAudioProxyIds.has(absUrl)) {
-        const result = {
-          mode: 'audio',
-          url: absUrl,
-          durationSeconds: serverRes.durationSeconds || 0,
-          source: serverRes.source || 'saavn'
-        };
-        setTimedCache(ytmStreamUrlCache, cacheKey, result, 2 * 60 * 60 * 1000);
-        return result;
-      }
+    if (directSaavn?.url) {
+      setTimedCache(ytmStreamUrlCache, cacheKey, directSaavn, 2 * 60 * 60 * 1000);
+      return directSaavn;
     }
-
-    return { mode: 'iframe', videoId };
   }
 
-  // Web Browser (Phone & Desktop): resolve real MP4 AAC stream for background + lockscreen <audio> playback
-  const res = await fetchJsonWithTimeout(
+  if (signal?.aborted) return { mode: 'none', url: '' };
+  const serverRes = await fetchJsonWithTimeout(
     `/api/yt/resolve?${buildResolveQueryParams(track, quality)}`,
-    4500,
+    6500,
     signal
   );
-  if (signal?.aborted) return { mode: 'iframe', videoId };
+  if (signal?.aborted) {
+    return isNative ? { mode: 'none', url: '' } : { mode: 'iframe', videoId };
+  }
 
-  if (res?.ok && res.streamUrl && !failedAudioProxyIds.has(res.streamUrl)) {
-    const result = {
-      mode: 'audio',
-      url: res.streamUrl,
-      durationSeconds: res.durationSeconds || 0,
-      source: res.source || 'ytm'
-    };
-    setTimedCache(ytmStreamUrlCache, cacheKey, result, 2 * 60 * 60 * 1000);
-    return result;
+  if (serverRes?.ok && serverRes.streamUrl) {
+    const finalUrl = (isNative && serverRes.streamUrl.startsWith('/'))
+      ? `${NATIVE_API_ORIGIN}${serverRes.streamUrl}`
+      : serverRes.streamUrl;
+    if (!failedAudioProxyIds.has(finalUrl)) {
+      const result = {
+        mode: 'audio',
+        url: finalUrl,
+        durationSeconds: serverRes.durationSeconds || 0,
+        source: serverRes.source || 'saavn'
+      };
+      setTimedCache(ytmStreamUrlCache, cacheKey, result, 2 * 60 * 60 * 1000);
+      return result;
+    }
   }
 
   const iframeRes = { mode: 'iframe', videoId };
-  setTimedCache(ytmStreamUrlCache, cacheKey, iframeRes, 5 * 60 * 1000);
+  setTimedCache(ytmStreamUrlCache, cacheKey, iframeRes, 2 * 60 * 1000);
   return iframeRes;
 }
 

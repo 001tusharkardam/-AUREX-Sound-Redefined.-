@@ -1012,6 +1012,8 @@
   flex-direction: column;
   gap: 10px;
   cursor: pointer;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .card-thumb-wrap {
@@ -7633,6 +7635,10 @@
 /* Square Album / Track / Mix Cards */
 .ytm-square-card {
   flex: 0 0 172px;
+  width: 172px;
+  min-width: 172px;
+  max-width: 172px;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 9px;
@@ -7734,7 +7740,9 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
+  width: 100%;
   min-width: 0;
+  overflow: hidden;
 }
 
 .ytm-card-title {
@@ -7891,6 +7899,10 @@
 /* Circular Artists Shelf */
 .ytm-artist-card {
   flex: 0 0 144px;
+  width: 144px;
+  min-width: 144px;
+  max-width: 144px;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -7987,6 +7999,9 @@
 
   .ytm-square-card {
     flex: 0 0 144px !important;
+    width: 144px !important;
+    min-width: 144px !important;
+    max-width: 144px !important;
   }
 
   .ytm-square-art-wrap {
@@ -8023,6 +8038,9 @@
 
   .ytm-artist-card {
     flex: 0 0 108px !important;
+    width: 108px !important;
+    min-width: 108px !important;
+    max-width: 108px !important;
   }
 
   .ytm-artist-avatar-wrap {

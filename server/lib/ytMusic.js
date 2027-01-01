@@ -291,6 +291,8 @@ function decryptSaavnMediaUrl(encUrl, quality = '320kbps') {
 
 function normSaavnText(str) {
   return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/&quot;/g, '"')
     .replace(/&amp;/g, '&')
     .replace(/&#039;/g, "'")
@@ -353,10 +355,11 @@ function scoreSaavnCandidates(candidates, { normTitle, artTokens, cleanAlbum, du
       if (sDur > 0 && sDur < 65) score -= 150;
       if (durSec > 0 && sDur > 0) {
         const diff = Math.abs(durSec - sDur);
-        if (diff <= 6) score += 55;
-        else if (diff <= 15) score += 35;
-        else if (diff <= 30) score += 15;
-        else if (diff > 65) score -= 120;
+        if (diff <= 6) score += 75;
+        else if (diff <= 15) score += 45;
+        else if (diff <= 25) score += 15;
+        else if (durSec >= 120 && diff > 25) score -= 70;
+        else if (diff > 55) score -= 130;
       }
 
       return { s, score, artHits, sDur };
@@ -444,7 +447,7 @@ export async function matchSaavnFullAudio({ title = '', artist = '', album = '',
     }
   }
 
-  const artTokens = normSaavnText(artist).split(' ').filter(w => w.length >= 3);
+  const artTokens = normSaavnText(artist).split(' ').filter(w => w.length >= 3 && !/^(various|artists?|unknown)$/.test(w));
   let ranked = scoreSaavnCandidates([...dedupMap.values()], { normTitle, artTokens, cleanAlbum, durSec });
 
   // Fetch album details only when direct PIDs didn't yield a strong exact match
