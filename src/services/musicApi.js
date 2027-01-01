@@ -740,10 +740,12 @@ export function clearCachedYtmStream(videoId) {
   ytmStreamUrlCache.delete(`${videoId}:96kbps`);
 }
 
-export async function warmYtUpcomingStreams(tracks = [], quality = '320kbps') {
+export async function warmYtUpcomingStreams(tracks = [], quality = '320kbps', maxLimit = null) {
   if (!Array.isArray(tracks) || tracks.length === 0) return [];
   const isNative = typeof window !== 'undefined' && Capacitor.isNativePlatform();
-  const limit = isNative ? 6 : 3;
+  const limit = Number.isFinite(Number(maxLimit)) && Number(maxLimit) > 0
+    ? Number(maxLimit)
+    : (isNative ? 8 : 4);
   const targets = tracks.slice(0, limit);
   return Promise.all(
     targets.map(async (item) => {

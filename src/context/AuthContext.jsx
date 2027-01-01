@@ -68,6 +68,7 @@ export function AuthProvider({ children }) {
     }
   });
   const [user, setUser] = useState(() => readStoredUser());
+  const [cloudPullCount, setCloudPullCount] = useState(0);
   const [isAuthChecking, setIsAuthChecking] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState('signin');
@@ -95,6 +96,7 @@ export function AuthProvider({ children }) {
 
     setToken(nextToken || '');
     setUser(nextUser || null);
+    setCloudPullCount(c => c + 1);
     tokenRef.current = nextToken || '';
     try {
       if (nextToken && nextUser) {
@@ -298,6 +300,7 @@ export function AuthProvider({ children }) {
   const value = useMemo(() => ({
     user,
     token,
+    cloudPullCount,
     isAuthenticated: Boolean(user && token),
     isAuthChecking,
     isAuthModalOpen,
@@ -313,6 +316,7 @@ export function AuthProvider({ children }) {
   }), [
     user,
     token,
+    cloudPullCount,
     isAuthChecking,
     isAuthModalOpen,
     authModalMode,

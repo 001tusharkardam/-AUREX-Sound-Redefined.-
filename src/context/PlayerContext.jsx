@@ -97,6 +97,7 @@ function addToBoundedSet(setRef, value, limit) {
 export function PlayerProvider({ children }) {
   const auth = useAuth();
   const authUser = auth?.user || null;
+  const cloudPullCount = auth?.cloudPullCount ?? 0;
   const syncCloudLibrary = auth?.syncCloudLibrary;
   const isNative = useMemo(() => isNativeAndroidAudio(), []);
   // Maintain a single shared HTML5 Audio instance on Web/PWA (idle on Native Android where ExoPlayer runs)
@@ -105,6 +106,12 @@ export function PlayerProvider({ children }) {
   const webPlayModeRef = useRef('audio'); // 'audio' | 'iframe'
   const hasWebAudioUnlockedRef = useRef(false);
   const nativeRetryMapRef = useRef(new Map());
+  const hasLocalPlaybackStartedRef = useRef(false);
+  const lastLocalPlaybackAtRef = useRef(0);
+  const nativeQueueEpochRef = useRef(0);
+  const lastNativeEndedKeyRef = useRef('');
+  const lastAppliedPullCountRef = useRef(-1);
+  const handleNextTrackRef = useRef(null);
 
   const initialSession = useMemo(() => {
     const saved = readJsonStorage(STORAGE_KEYS.LAST_SESSION, null);
@@ -397,11 +404,17 @@ export function PlayerProvider({ children }) {
       }
     }
 
-    if (lastAppliedCloudVersionRef.current >= cloudVersion) return;
+    if (lastAppliedCloudVersionRef.current >= cloudVersion && lastAppliedPullCountRef.current === cloudPullCount) return;
+    if (lastAppliedPullCountRef.current === cloudPullCount && !prevUid && lastAppliedCloudVersionRef.current >= 0) {
+      // Ignore self-echo from our own syncCloudLibrary push so in-flight Next/Prev playback never snaps back
+      lastAppliedCloudVersionRef.current = Math.max(lastAppliedCloudVersionRef.current, cloudVersion);
+      return;
+    }
     if (Object.keys(pendingCloudPatchRef.current).length > 0) return;
 
     didFirstMigrationCheckRef.current = true;
     lastAppliedCloudVersionRef.current = cloudVersion;
+    lastAppliedPullCountRef.current = cloudPullCount;
 
     queueMicrotask(() => {
       setLikedTracks(cloudLiked);
@@ -470,8 +483,14 @@ export function PlayerProvider({ children }) {
         }
       }
 
-      // Apply cloud lastSession (Last Played Song, Queue, Position) when this device is idle
-      if (cloudSession && cloudSession.track && !isLegacyCatalogTrack(cloudSession.track) && !isPlayingRef.current && !isSwitchingTrackRef.current) {
+      // Apply cloud lastSession ONLY on cold launch / fresh login before user has started local playback on this device
+      const allowCloudSessionRestore =
+        !hasLocalPlaybackStartedRef.current &&
+        !isPlayingRef.current &&
+        !isSwitchingTrackRef.current &&
+        (Date.now() - lastLocalPlaybackAtRef.current > 15000);
+
+      if (cloudSession && cloudSession.track && !isLegacyCatalogTrack(cloudSession.track) && allowCloudSessionRestore) {
         const cleanedCloudQueue = stripLegacyCatalogTracks(cloudSession.queue);
         const rawQueue = cleanedCloudQueue.length > 0
           ? cleanedCloudQueue
@@ -558,7 +577,7 @@ export function PlayerProvider({ children }) {
         }
       }
     });
-  }, [authUser, isNative, queueCloudSync]);
+  }, [authUser, cloudPullCount, isNative, queueCloudSync]);
 
   // Related Tracks and Radio metadata
   const [relatedData, setRelatedData] = useState({
@@ -962,6 +981,54 @@ export function PlayerProvider({ children }) {
     });
   }, [queueCloudSync]);
 
+  const syncNativeUpcomingWindow = useCallback((startIndex, queueSnapshot, expectedTrackId, epochSnapshot) => {
+    if (!isNative || !Array.isArray(queueSnapshot) || !expectedTrackId) return;
+    const rawSlice = queueSnapshot.slice(startIndex + 1, startIndex + 9);
+    if (rawSlice.length === 0) return;
+
+    const needsWarm = rawSlice.some(t => t?.youtubeId && !t?.audioUrl);
+    const activeQuality = audioQualityRef.current;
+
+    const pushUpcoming = (resolvedList) => {
+      if (nativeQueueEpochRef.current !== epochSnapshot) return;
+      if (currentTrackRef.current?.id !== expectedTrackId) return;
+
+      const mapById = new Map((resolvedList || []).filter(Boolean).map(w => [w.id, w]));
+      const latestQ = mapById.size > 0
+        ? (queueRef.current || []).map(item => mapById.get(item.id) || item)
+        : (queueRef.current || []);
+
+      if (mapById.size > 0) {
+        setQueue(latestQ);
+        queueRef.current = latestQ;
+      }
+
+      const liveCurIdx = Math.max(0, latestQ.findIndex(item => item.id === expectedTrackId));
+      const consecutiveReady = [];
+      for (let i = liveCurIdx + 1; i < latestQ.length; i++) {
+        const candidate = latestQ[i];
+        if (!candidate?.audioUrl) break;
+        consecutiveReady.push(candidate);
+      }
+
+      AurexAudio.replaceUpcoming({
+        expectedCurrentMediaId: expectedTrackId,
+        tracks: consecutiveReady
+      }).catch(() => {});
+    };
+
+    if (!needsWarm) {
+      pushUpcoming([]);
+      return;
+    }
+
+    warmYtUpcomingStreams(rawSlice, activeQuality, 8)
+      .then((warmed) => {
+        pushUpcoming(warmed);
+      })
+      .catch(() => {});
+  }, [isNative]);
+
   // Preload restored last-played track metadata + OS MediaSession on initial mount without autoplaying
   useEffect(() => {
     if (isNative) {
@@ -995,20 +1062,31 @@ export function PlayerProvider({ children }) {
           };
         }
 
+        let didTrackChange = false;
         if (resolvedTrack) {
-          const trackChanged = currentTrackRef.current?.id !== resolvedTrack.id;
+          didTrackChange = currentTrackRef.current?.id !== resolvedTrack.id;
           if (resolvedIdx !== currentIndexRef.current && resolvedIdx >= 0 && resolvedIdx < curQ.length) {
             setCurrentIndex(resolvedIdx);
             currentIndexRef.current = resolvedIdx;
           }
-          if (trackChanged) {
+          if (didTrackChange) {
+            lastNativeEndedKeyRef.current = '';
             setCurrentTrack(resolvedTrack);
             currentTrackRef.current = resolvedTrack;
+            if (resolvedTrack.durationMs && !(typeof state.durationSec === 'number' && state.durationSec > 0)) {
+              const estDur = Math.floor(resolvedTrack.durationMs / 1000);
+              setDuration(estDur);
+              durationRef.current = estDur;
+            }
             recordPlayedTrack(resolvedTrack);
             recordHistoryTrack(resolvedTrack);
+            syncNativeUpcomingWindow(resolvedIdx, curQ, resolvedTrack.id, nativeQueueEpochRef.current);
           }
         }
 
+        if (state.actuallyPlaying === true || state.playbackState === 4) {
+          clearSwitchGuard();
+        }
         if (typeof state.isPlaying === 'boolean') {
           setIsPlaying(state.isPlaying);
           isPlayingRef.current = state.isPlaying;
@@ -1033,13 +1111,28 @@ export function PlayerProvider({ children }) {
           repeatModeRef.current = state.repeatMode;
         }
 
+        // If native ExoPlayer reached STATE_ENDED with no more native items, let JS autoplay / fallback advance cleanly
+        if (
+          state.playbackState === 4 &&
+          state.hasMedia &&
+          !state.hasNextMediaItem &&
+          webPlayModeRef.current !== 'iframe' &&
+          (resolvedTrack?.id || state.mediaId)
+        ) {
+          const endKey = `${resolvedTrack?.id || state.mediaId}:${state.queueCount || 0}`;
+          if (lastNativeEndedKeyRef.current !== endKey) {
+            lastNativeEndedKeyRef.current = endKey;
+            handleNextTrackRef.current?.({ fromEnded: true });
+          }
+        }
+
         if (state.isFullSync) {
           persistLastSession({
             track: resolvedTrack || currentTrackRef.current,
             currentIndex: resolvedIdx,
             currentTime: typeof state.currentTimeSec === 'number' ? state.currentTimeSec : currentTimeRef.current,
             duration: (typeof state.durationSec === 'number' && state.durationSec > 0) ? state.durationSec : durationRef.current
-          });
+          }, false);
         }
       };
 
@@ -1067,10 +1160,21 @@ export function PlayerProvider({ children }) {
             if (fresh?.mode === 'audio' && fresh.url) {
               webPlayModeRef.current = 'audio';
               const updatedCur = { ...cur, audioUrl: fresh.url };
+              const nextQ = (queueRef.current || []).map(item =>
+                item.id === updatedCur.id ? updatedCur : item
+              );
+              const curIdx = Math.max(0, nextQ.findIndex(item => item.id === updatedCur.id));
+              const preservedTail = [];
+              for (let i = curIdx; i < nextQ.length; i++) {
+                if (!nextQ[i]?.audioUrl) break;
+                preservedTail.push(nextQ[i]);
+              }
               setCurrentTrack(updatedCur);
               currentTrackRef.current = updatedCur;
+              setQueue(nextQ);
+              queueRef.current = nextQ;
               AurexAudio.setQueueAndPlay({
-                tracks: [updatedCur],
+                tracks: preservedTail.length > 0 ? preservedTail : [updatedCur],
                 startIndex: 0,
                 startPositionSec: Math.max(0, currentTimeRef.current || 0),
                 autoPlay: true,
@@ -1158,7 +1262,7 @@ export function PlayerProvider({ children }) {
         audio.load();
       }
     }
-  }, [initialSession, isNative, persistLastSession, recordHistoryTrack, recordPlayedTrack, syncMediaSessionMetadata, syncMediaSessionPosition]);
+  }, [clearSwitchGuard, initialSession, isNative, persistLastSession, recordHistoryTrack, recordPlayedTrack, syncMediaSessionMetadata, syncMediaSessionPosition, syncNativeUpcomingWindow]);
 
   const showToast = useCallback((msg) => {
     setToastMessage(msg);
@@ -1180,6 +1284,9 @@ export function PlayerProvider({ children }) {
     const audio = audioRef.current;
     if (!isNative && !audio) return;
     const requestId = ++playRequestIdRef.current;
+    hasLocalPlaybackStartedRef.current = true;
+    lastLocalPlaybackAtRef.current = Date.now();
+    lastNativeEndedKeyRef.current = '';
 
     // Keep OS AudioFocus & MediaSession alive across track transitions (never call audio.pause()/audio.load() here)
     isSwitchingTrackRef.current = true;
@@ -1240,6 +1347,7 @@ export function PlayerProvider({ children }) {
       radioFetchSeedRef.current = `playlist:${track.id}`;
       visitedShuffleIndicesRef.current = new Set([targetIdx]);
       shuffleNavHistoryRef.current = [];
+      nativeQueueEpochRef.current += 1;
       savedQueue = assembled;
       savedIndex = targetIdx;
       savedIsPlaylist = true;
@@ -1259,11 +1367,13 @@ export function PlayerProvider({ children }) {
       radioFetchSeedRef.current = `song:${track.id}:${requestId}`;
       visitedShuffleIndicesRef.current = new Set([0]);
       shuffleNavHistoryRef.current = [];
+      nativeQueueEpochRef.current += 1;
       savedQueue = radioSeedQueue;
       savedIndex = 0;
       savedIsPlaylist = false;
     }
 
+    const epochSnapshot = nativeQueueEpochRef.current;
     const activeQuality = audioQualityRef.current;
     const preparedTrack = applyQualityToTrack(track, activeQuality);
     setCurrentTrack(preparedTrack);
@@ -1280,11 +1390,23 @@ export function PlayerProvider({ children }) {
       ytBridgeRef.current?.stop();
 
       if (isNative) {
-        const readyTracks = resolvedQueueSnapshot.filter(item => Boolean(item?.audioUrl));
-        const safeStart = Math.max(0, readyTracks.findIndex(item => item.id === preparedTrack.id));
+        const currentWithAudio = { ...preparedTrack, audioUrl: playableUrl };
+        const backTracks = [];
+        const minBack = Math.max(0, targetIdx - 5);
+        for (let i = targetIdx - 1; i >= minBack; i--) {
+          const prevCand = resolvedQueueSnapshot[i];
+          if (!prevCand?.audioUrl) break;
+          backTracks.unshift(prevCand);
+        }
+        const consecutiveTracks = [...backTracks, currentWithAudio];
+        for (let i = targetIdx + 1; i < resolvedQueueSnapshot.length; i++) {
+          const cand = resolvedQueueSnapshot[i];
+          if (!cand?.audioUrl) break;
+          consecutiveTracks.push(cand);
+        }
         AurexAudio.setQueueAndPlay({
-          tracks: readyTracks.length > 0 ? readyTracks : [{ ...preparedTrack, audioUrl: playableUrl }],
-          startIndex: safeStart,
+          tracks: consecutiveTracks,
+          startIndex: backTracks.length,
           startPositionSec: 0,
           autoPlay: true,
           shuffle: isShuffleRef.current,
@@ -1293,23 +1415,7 @@ export function PlayerProvider({ children }) {
           volume: isMutedRef.current ? 0 : volumeRef.current
         }).catch(() => {});
 
-        // Warm next upcoming YTM tracks in parallel so Notification Next/Prev skips instantly
-        const aheadTracks = resolvedQueueSnapshot.slice(targetIdx + 1, targetIdx + 7);
-        if (aheadTracks.some(t => t?.youtubeId && !t?.audioUrl)) {
-          warmYtUpcomingStreams(aheadTracks, activeQuality).then((warmedAhead) => {
-            if (playRequestIdRef.current !== requestId || !warmedAhead?.length) return;
-            const withUrls = warmedAhead.filter(t => Boolean(t?.audioUrl));
-            if (withUrls.length > 0) {
-              setQueue(prev => {
-                const mapById = new Map(withUrls.map(w => [w.id, w]));
-                const next = prev.map(item => mapById.get(item.id) || item);
-                queueRef.current = next;
-                return next;
-              });
-              AurexAudio.replaceUpcoming({ tracks: withUrls }).catch(() => {});
-            }
-          }).catch(() => {});
-        }
+        syncNativeUpcomingWindow(targetIdx, resolvedQueueSnapshot, preparedTrack.id, epochSnapshot);
         return;
       }
 
@@ -1493,7 +1599,7 @@ export function PlayerProvider({ children }) {
     } else {
       scheduleDeferredSave();
     }
-  }, [applyWebAudioDsp, clearSwitchGuard, isNative, persistLastSession, recordHistoryTrack, recordPlayedTrack, scheduleAdjacentAudioPrefetch, showToast, syncMediaSessionMetadata, syncMediaSessionPosition]);
+  }, [applyWebAudioDsp, clearSwitchGuard, isNative, persistLastSession, recordHistoryTrack, recordPlayedTrack, scheduleAdjacentAudioPrefetch, showToast, syncMediaSessionMetadata, syncMediaSessionPosition, syncNativeUpcomingWindow]);
 
   // Background Related Info & Radio Tail Upgrader (NEVER mutates active Playlist queues!)
   useEffect(() => {
@@ -1533,75 +1639,65 @@ export function PlayerProvider({ children }) {
         radioFetchSeedRef.current = null;
       }
 
-      setQueue(prevQueue => {
-        if (isPlaylistQueueRef.current) return prevQueue;
-        const idx = currentIndexRef.current;
-        const head = prevQueue.slice(0, idx + 1);
-        const ahead = prevQueue.slice(idx + 1);
-        const userQueuedAhead = ahead.filter(t => t._userQueued);
+      const prevQueue = queueRef.current || [];
+      if (isPlaylistQueueRef.current) return;
+      const idx = currentIndexRef.current;
+      const head = prevQueue.slice(0, idx + 1);
+      const ahead = prevQueue.slice(idx + 1);
+      const userQueuedAhead = ahead.filter(t => t._userQueued);
 
-        const qExclude = new Set(playedKeysRef.current);
-        head.forEach(t => extractDedupKeys(t).forEach(k => qExclude.add(k)));
-        userQueuedAhead.forEach(t => extractDedupKeys(t).forEach(k => qExclude.add(k)));
+      const qExclude = new Set(playedKeysRef.current);
+      head.forEach(t => extractDedupKeys(t).forEach(k => qExclude.add(k)));
+      userQueuedAhead.forEach(t => extractDedupKeys(t).forEach(k => qExclude.add(k)));
 
-        let nextQueue = prevQueue;
-        let nativeAction = null;
-        const activeQuality = audioQualityRef.current;
-        if (needsInitialRadioTail) {
-          const cleanFresh = deduplicateTracks(freshRelated, qExclude)
-            .slice(0, 14)
-            .map(item => applyQualityToTrack(item, activeQuality));
-          if (cleanFresh.length > 0) {
-            nextQueue = [...head, ...userQueuedAhead, ...cleanFresh];
-            nativeAction = { type: 'replaceUpcoming', tracks: [...userQueuedAhead, ...cleanFresh] };
-          }
-        } else if (isAutoplayRef.current && ahead.length <= 3) {
-          ahead.forEach(t => extractDedupKeys(t).forEach(k => qExclude.add(k)));
-          const extra = deduplicateTracks(freshRelated, qExclude)
-            .slice(0, 10)
-            .map(item => applyQualityToTrack(item, activeQuality));
-          if (extra.length > 0) {
-            nextQueue = [...prevQueue, ...extra];
-            nativeAction = { type: 'appendQueue', tracks: extra };
-          }
+      let nextQueue = prevQueue;
+      const activeQuality = audioQualityRef.current;
+      if (needsInitialRadioTail) {
+        const cleanFresh = deduplicateTracks(freshRelated, qExclude)
+          .slice(0, 14)
+          .map(item => applyQualityToTrack(item, activeQuality));
+        if (cleanFresh.length > 0) {
+          nextQueue = [...head, ...userQueuedAhead, ...cleanFresh];
         }
+      } else if (isAutoplayRef.current && ahead.length <= 5) {
+        ahead.forEach(t => extractDedupKeys(t).forEach(k => qExclude.add(k)));
+        const extra = deduplicateTracks(freshRelated, qExclude)
+          .slice(0, 10)
+          .map(item => applyQualityToTrack(item, activeQuality));
+        if (extra.length > 0) {
+          nextQueue = [...prevQueue, ...extra];
+        }
+      }
 
-        if (nextQueue !== prevQueue) {
-          queueRef.current = nextQueue;
-          if (nativeAction && nativeAction.tracks?.length > 0) {
-            const actionSnapshot = nativeAction;
-            warmYtUpcomingStreams(actionSnapshot.tracks, activeQuality).then((resolvedUpcoming) => {
-              if (controller.signal.aborted) return;
-              const readyUpcoming = resolvedUpcoming.filter(t => Boolean(t?.audioUrl));
-              if (readyUpcoming.length === 0) return;
-              setQueue(curr => {
-                const mapById = new Map(readyUpcoming.map(w => [w.id, w]));
-                const updated = curr.map(item => mapById.get(item.id) || item);
+      if (nextQueue !== prevQueue) {
+        setQueue(nextQueue);
+        queueRef.current = nextQueue;
+        if (isNative) {
+          syncNativeUpcomingWindow(idx, nextQueue, activeTrack.id, nativeQueueEpochRef.current);
+        } else {
+          const toWarm = nextQueue.slice(idx + 1, idx + 5);
+          if (toWarm.some(t => t?.youtubeId && !t?.audioUrl)) {
+            warmYtUpcomingStreams(toWarm, activeQuality, 4).then((resolvedUpcoming) => {
+              if (controller.signal.aborted || !resolvedUpcoming?.length) return;
+              const mapById = new Map(resolvedUpcoming.filter(Boolean).map(w => [w.id, w]));
+              if (mapById.size > 0) {
+                const updated = (queueRef.current || []).map(item => mapById.get(item.id) || item);
+                setQueue(updated);
                 queueRef.current = updated;
-                return updated;
-              });
-              if (isNative) {
-                if (actionSnapshot.type === 'replaceUpcoming') {
-                  AurexAudio.replaceUpcoming({ tracks: readyUpcoming }).catch(() => {});
-                } else if (actionSnapshot.type === 'appendQueue') {
-                  AurexAudio.appendQueue({ tracks: readyUpcoming }).catch(() => {});
-                }
-              } else {
-                scheduleAdjacentAudioPrefetch(queueRef.current, currentIndexRef.current);
               }
+              scheduleAdjacentAudioPrefetch(queueRef.current, currentIndexRef.current);
             }).catch(() => {});
-          } else if (!isNative) {
+          } else {
             scheduleAdjacentAudioPrefetch(nextQueue, idx);
           }
         }
-        return nextQueue;
-      });
+      }
     });
 
     return () => {
       controller.abort();
     };
-  }, [currentTrack, isNative, scheduleAdjacentAudioPrefetch]);
+  }, [currentTrack, isNative, scheduleAdjacentAudioPrefetch, syncNativeUpcomingWindow]);
 
   const startRadio = useCallback((track) => {
     if (!track) return;
@@ -1652,140 +1748,173 @@ export function PlayerProvider({ children }) {
   // Next Track Engine — 100% Synchronous inside lockscreen / notification / ended events!
   const handleNextTrack = useCallback((options = {}) => {
     const { fromEnded = false } = options;
-    if (isNative && !fromEnded && webPlayModeRef.current !== 'iframe') {
-      AurexAudio.next().catch(() => {});
-      return;
-    }
-    const audio = audioRef.current;
-    const curQueue = queueRef.current || [];
-    const curIdx = currentIndexRef.current;
-    const activeTrack = currentTrackRef.current;
+    hasLocalPlaybackStartedRef.current = true;
+    lastLocalPlaybackAtRef.current = Date.now();
 
-    const decision = resolveNextTrackCandidate({
-      queue: curQueue,
-      currentIndex: curIdx,
-      fromEnded,
-      isShuffle: isShuffleRef.current,
-      repeatMode: repeatModeRef.current,
-      isPlaylistQueue: isPlaylistQueueRef.current,
-      isAutoplay: isAutoplayRef.current,
-      playedKeys: playedKeysRef.current,
-      badUrls: badUrlsRef.current,
-      visitedShuffleIndices: visitedShuffleIndicesRef.current
-    });
+    const runJsNext = () => {
+      const audio = audioRef.current;
+      const curQueue = queueRef.current || [];
+      const curIdx = currentIndexRef.current;
+      const activeTrack = currentTrackRef.current;
 
-    if (decision.action === 'replay-current') {
-      if (!isNative && webPlayModeRef.current === 'iframe') {
-        isSwitchingTrackRef.current = true;
-        ytBridgeRef.current?.seekTo(0);
-        ytBridgeRef.current?.play();
-        setCurrentTime(0);
-        currentTimeRef.current = 0;
-        syncMediaSessionPosition(0, durationRef.current, playbackRateRef.current);
+      const decision = resolveNextTrackCandidate({
+        queue: curQueue,
+        currentIndex: curIdx,
+        fromEnded,
+        isShuffle: isShuffleRef.current,
+        repeatMode: repeatModeRef.current,
+        isPlaylistQueue: isPlaylistQueueRef.current,
+        isAutoplay: isAutoplayRef.current,
+        playedKeys: playedKeysRef.current,
+        badUrls: badUrlsRef.current,
+        visitedShuffleIndices: visitedShuffleIndicesRef.current
+      });
+
+      if (decision.action === 'replay-current') {
+        if (isNative && webPlayModeRef.current !== 'iframe') {
+          AurexAudio.seekTo({ seconds: 0 }).catch(() => {});
+          AurexAudio.play().catch(() => {});
+          clearSwitchGuard();
+          return;
+        }
+        if (!isNative && webPlayModeRef.current === 'iframe') {
+          isSwitchingTrackRef.current = true;
+          ytBridgeRef.current?.seekTo(0);
+          ytBridgeRef.current?.play();
+          setCurrentTime(0);
+          currentTimeRef.current = 0;
+          syncMediaSessionPosition(0, durationRef.current, playbackRateRef.current);
+          return;
+        }
+        if (audio) {
+          isSwitchingTrackRef.current = true;
+          audio.currentTime = 0;
+          setCurrentTime(0);
+          currentTimeRef.current = 0;
+          const liveDur = (audio.duration && Number.isFinite(audio.duration) && audio.duration > 0)
+            ? audio.duration
+            : durationRef.current;
+          syncMediaSessionPosition(0, liveDur, playbackRateRef.current);
+          audio.play()
+            .then(() => {
+              clearSwitchGuard();
+              setIsPlaying(true);
+              isPlayingRef.current = true;
+              if (typeof window !== 'undefined' && 'mediaSession' in navigator) {
+                try {
+                  navigator.mediaSession.playbackState = 'playing';
+                } catch {
+                  // ignore
+                }
+              }
+            })
+            .catch(() => {
+              clearSwitchGuard();
+              setIsPlaying(false);
+              isPlayingRef.current = false;
+            });
+        }
         return;
       }
-      if (audio) {
-        isSwitchingTrackRef.current = true;
-        audio.currentTime = 0;
-        setCurrentTime(0);
-        currentTimeRef.current = 0;
-        const liveDur = (audio.duration && Number.isFinite(audio.duration) && audio.duration > 0)
-          ? audio.duration
-          : durationRef.current;
-        syncMediaSessionPosition(0, liveDur, playbackRateRef.current);
-        audio.play()
-          .then(() => {
-            clearSwitchGuard();
-            setIsPlaying(true);
-            isPlayingRef.current = true;
-            if (typeof window !== 'undefined' && 'mediaSession' in navigator) {
-              try {
-                navigator.mediaSession.playbackState = 'playing';
-              } catch {
-                // ignore
-              }
+
+      if (decision.action === 'play-index' && curQueue[decision.index]) {
+        if (decision.shouldResetCycle) {
+          visitedShuffleIndicesRef.current = new Set([decision.index]);
+          if (repeatModeRef.current === 'all') {
+            playedKeysRef.current = new Set();
+          }
+        }
+        if (isShuffleRef.current) {
+          shuffleNavHistoryRef.current = [...shuffleNavHistoryRef.current.slice(-29), curIdx];
+        }
+        playTrack(curQueue[decision.index], null, { fromQueue: true, queueIndex: decision.index });
+        return;
+      }
+
+      if (decision.action === 'stop') {
+        clearSwitchGuard();
+        if (isNative && webPlayModeRef.current !== 'iframe') {
+          AurexAudio.pause().catch(() => {});
+        } else if (!isNative && webPlayModeRef.current === 'iframe') {
+          ytBridgeRef.current?.pause();
+        } else if (audio && !audio.paused) {
+          audio.pause();
+        }
+        setIsPlaying(false);
+        isPlayingRef.current = false;
+        setIsBuffering(false);
+        if (typeof window !== 'undefined' && 'mediaSession' in navigator) {
+          try {
+            navigator.mediaSession.playbackState = 'paused';
+          } catch {
+            // ignore
+          }
+        }
+        persistLastSession({ currentTime: 0 });
+        return;
+      }
+
+      // Live YouTube Music Autoplay when queue reaches the end
+      if (activeTrack && isAutoplayRef.current) {
+        setIsBuffering(true);
+        fetchRelatedMusic(activeTrack, playedKeysRef.current).then((res) => {
+          const additions = deduplicateTracks(
+            [...(res?.youMightLike || []), ...(res?.moreFromArtist || [])],
+            playedKeysRef.current,
+            { filterDerivatives: true, seedTrack: activeTrack }
+          ).slice(0, 12);
+          if (additions.length > 0) {
+            const activeQuality = audioQualityRef.current;
+            const tailSlice = additions.map(item => applyQualityToTrack(item, activeQuality));
+            const updatedQueue = [...(queueRef.current || []), ...tailSlice];
+            const nextIndex = (queueRef.current || []).length;
+            setQueue(updatedQueue);
+            queueRef.current = updatedQueue;
+            if (isShuffleRef.current) {
+              shuffleNavHistoryRef.current = [...shuffleNavHistoryRef.current.slice(-29), curIdx];
             }
-          })
-          .catch(() => {
+            playTrack(updatedQueue[nextIndex], null, { fromQueue: true, queueIndex: nextIndex });
+          } else {
             clearSwitchGuard();
             setIsPlaying(false);
             isPlayingRef.current = false;
-          });
-      }
-      return;
-    }
-
-    if (decision.action === 'play-index' && curQueue[decision.index]) {
-      if (decision.shouldResetCycle) {
-        visitedShuffleIndicesRef.current = new Set([decision.index]);
-        if (repeatModeRef.current === 'all') {
-          playedKeysRef.current = new Set();
-        }
-      }
-      if (isShuffleRef.current) {
-        shuffleNavHistoryRef.current = [...shuffleNavHistoryRef.current.slice(-29), curIdx];
-      }
-      playTrack(curQueue[decision.index], null, { fromQueue: true, queueIndex: decision.index });
-      return;
-    }
-
-    if (decision.action === 'stop') {
-      clearSwitchGuard();
-      if (!isNative && webPlayModeRef.current === 'iframe') {
-        ytBridgeRef.current?.pause();
-      } else if (audio && !audio.paused) {
-        audio.pause();
-      }
-      setIsPlaying(false);
-      isPlayingRef.current = false;
-      setIsBuffering(false);
-      if (typeof window !== 'undefined' && 'mediaSession' in navigator) {
-        try {
-          navigator.mediaSession.playbackState = 'paused';
-        } catch {
-          // ignore
-        }
-      }
-      persistLastSession({ currentTime: 0 });
-      return;
-    }
-
-    // Live YouTube Music Autoplay when queue reaches the end
-    if (activeTrack && isAutoplayRef.current) {
-      fetchRelatedMusic(activeTrack, playedKeysRef.current).then((res) => {
-        const additions = deduplicateTracks(
-          [...(res?.youMightLike || []), ...(res?.moreFromArtist || [])],
-          playedKeysRef.current,
-          { filterDerivatives: true, seedTrack: activeTrack }
-        ).slice(0, 12);
-        if (additions.length > 0) {
-          const activeQuality = audioQualityRef.current;
-          const tailSlice = additions.map(item => applyQualityToTrack(item, activeQuality));
-          const updatedQueue = [...(queueRef.current || []), ...tailSlice];
-          const nextIndex = (queueRef.current || []).length;
-          setQueue(updatedQueue);
-          queueRef.current = updatedQueue;
-          if (isShuffleRef.current) {
-            shuffleNavHistoryRef.current = [...shuffleNavHistoryRef.current.slice(-29), curIdx];
+            setIsBuffering(false);
           }
-          playTrack(updatedQueue[nextIndex], null, { fromQueue: true, queueIndex: nextIndex });
-        } else {
+        }).catch(() => {
           clearSwitchGuard();
           setIsPlaying(false);
           isPlayingRef.current = false;
           setIsBuffering(false);
-        }
-      }).catch(() => {
-        clearSwitchGuard();
-        setIsPlaying(false);
-        isPlayingRef.current = false;
-        setIsBuffering(false);
-      });
+        });
+        return;
+      }
+
+      clearSwitchGuard();
+    };
+
+    if (isNative && !fromEnded && webPlayModeRef.current !== 'iframe') {
+      isSwitchingTrackRef.current = true;
+      if (switchGuardTimerRef.current) clearTimeout(switchGuardTimerRef.current);
+      switchGuardTimerRef.current = setTimeout(() => {
+        isSwitchingTrackRef.current = false;
+      }, 4000);
+      AurexAudio.next()
+        .then((snap) => {
+          if (snap?.advanced) return;
+          runJsNext();
+        })
+        .catch(() => {
+          runJsNext();
+        });
       return;
     }
 
-    clearSwitchGuard();
+    runJsNext();
   }, [clearSwitchGuard, isNative, persistLastSession, playTrack, syncMediaSessionPosition]);
+
+  useEffect(() => {
+    handleNextTrackRef.current = handleNextTrack;
+  }, [handleNextTrack]);
 
   const seekTo = useCallback((seconds) => {
     const audio = audioRef.current;
@@ -1816,45 +1945,70 @@ export function PlayerProvider({ children }) {
   }, [isNative, persistLastSession, syncMediaSessionPosition]);
 
   const handlePrevTrack = useCallback(() => {
-    if (isNative) {
-      AurexAudio.previous().catch(() => {});
-      return;
-    }
-    const curQueue = queueRef.current || [];
-    if (curQueue.length === 0) return;
-    const audio = audioRef.current;
-    const effectiveTime = webPlayModeRef.current === 'iframe'
-      ? (ytBridgeRef.current?.getCurrentTime() || currentTimeRef.current)
-      : (audio && !isNaN(audio.currentTime) && audio.currentTime > 0
-          ? audio.currentTime
-          : currentTimeRef.current);
+    hasLocalPlaybackStartedRef.current = true;
+    lastLocalPlaybackAtRef.current = Date.now();
 
-    const decision = resolvePrevTrackCandidate({
-      queue: curQueue,
-      currentIndex: currentIndexRef.current,
-      currentTime: effectiveTime,
-      repeatMode: repeatModeRef.current,
-      isShuffle: isShuffleRef.current,
-      navHistory: shuffleNavHistoryRef.current,
-      badUrls: badUrlsRef.current
-    });
+    const runJsPrev = () => {
+      const curQueue = queueRef.current || [];
+      if (curQueue.length === 0) return;
+      const audio = audioRef.current;
+      const effectiveTime = webPlayModeRef.current === 'iframe'
+        ? (ytBridgeRef.current?.getCurrentTime() || currentTimeRef.current)
+        : ((!isNative && audio && !isNaN(audio.currentTime) && audio.currentTime > 0)
+            ? audio.currentTime
+            : currentTimeRef.current);
 
-    if (decision.action === 'restart-current') {
-      seekTo(0);
-      return;
-    }
+      const decision = resolvePrevTrackCandidate({
+        queue: curQueue,
+        currentIndex: currentIndexRef.current,
+        currentTime: effectiveTime,
+        repeatMode: repeatModeRef.current,
+        isShuffle: isShuffleRef.current,
+        navHistory: shuffleNavHistoryRef.current,
+        badUrls: badUrlsRef.current
+      });
 
-    if (decision.action === 'play-index' && curQueue[decision.index]) {
-      if (typeof decision.trimHistoryTo === 'number') {
-        shuffleNavHistoryRef.current = shuffleNavHistoryRef.current.slice(0, decision.trimHistoryTo);
+      if (decision.action === 'restart-current') {
+        seekTo(0);
+        clearSwitchGuard();
+        return;
       }
-      playTrack(curQueue[decision.index], null, { fromQueue: true, queueIndex: decision.index });
+
+      if (decision.action === 'play-index' && curQueue[decision.index]) {
+        if (typeof decision.trimHistoryTo === 'number') {
+          shuffleNavHistoryRef.current = shuffleNavHistoryRef.current.slice(0, decision.trimHistoryTo);
+        }
+        playTrack(curQueue[decision.index], null, { fromQueue: true, queueIndex: decision.index });
+        return;
+      }
+      clearSwitchGuard();
+    };
+
+    if (isNative && webPlayModeRef.current !== 'iframe') {
+      isSwitchingTrackRef.current = true;
+      if (switchGuardTimerRef.current) clearTimeout(switchGuardTimerRef.current);
+      switchGuardTimerRef.current = setTimeout(() => {
+        isSwitchingTrackRef.current = false;
+      }, 4000);
+      AurexAudio.previous()
+        .then((snap) => {
+          if (snap?.advanced) return;
+          runJsPrev();
+        })
+        .catch(() => {
+          runJsPrev();
+        });
+      return;
     }
-  }, [isNative, playTrack, seekTo]);
+
+    runJsPrev();
+  }, [clearSwitchGuard, isNative, playTrack, seekTo]);
 
   const resumePlayback = useCallback(() => {
     const track = currentTrackRef.current;
     if (!track) return;
+    hasLocalPlaybackStartedRef.current = true;
+    lastLocalPlaybackAtRef.current = Date.now();
 
     consecutiveErrorCountRef.current = 0;
 

@@ -94,6 +94,17 @@ public class AurexAudioPlugin extends Plugin {
         }
 
         @Override
+        public void onPositionDiscontinuity(
+                @NonNull Player.PositionInfo oldPosition,
+                @NonNull Player.PositionInfo newPosition,
+                int reason
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                emitSnapshot(false);
+            }
+        }
+
+        @Override
         public void onShuffleModeEnabledChanged(boolean shuffleModeEnabled) {
             emitSnapshot(true);
         }
@@ -336,10 +347,15 @@ public class AurexAudioPlugin extends Plugin {
                 snap.put("artwork", currentItem.mediaMetadata.artworkUri.toString());
             }
         }
-        snap.put("isPlaying", controller.isPlaying());
+        int pbState = controller.getPlaybackState();
+        boolean isIntentPlaying = controller.isPlaying()
+                || (controller.getPlayWhenReady() && pbState != Player.STATE_ENDED && pbState != Player.STATE_IDLE);
+        snap.put("isPlaying", isIntentPlaying);
+        snap.put("actuallyPlaying", controller.isPlaying());
         snap.put("playWhenReady", controller.getPlayWhenReady());
-        snap.put("playbackState", controller.getPlaybackState());
-        snap.put("isBuffering", controller.getPlaybackState() == Player.STATE_BUFFERING);
+        snap.put("playbackState", pbState);
+        snap.put("isBuffering", pbState == Player.STATE_BUFFERING);
+        snap.put("hasNextMediaItem", controller.hasNextMediaItem());
         snap.put("currentTimeSec", posMs / 1000.0);
         snap.put("durationSec", (durMs != C.TIME_UNSET && durMs > 0) ? (durMs / 1000.0) : 0);
         snap.put("shuffle", controller.getShuffleModeEnabled());
@@ -395,16 +411,52 @@ public class AurexAudioPlugin extends Plugin {
     @PluginMethod
     public void replaceUpcoming(PluginCall call) {
         JSArray tracksArray = call.getArray("tracks");
+        String expectedId = call.getString("expectedCurrentMediaId", "");
         List<MediaItem> items = parseTrackList(tracksArray);
         withController(controller -> {
+            MediaItem currentItem = controller.getCurrentMediaItem();
+            if (expectedId != null && !expectedId.isEmpty() && currentItem != null && !expectedId.equals(currentItem.mediaId)) {
+                call.resolve(buildSnapshot(controller));
+                return;
+            }
             int curIdx = controller.getCurrentMediaItemIndex();
             int count = controller.getMediaItemCount();
-            int removeFrom = (curIdx != C.INDEX_UNSET) ? (curIdx + 1) : count;
-            if (removeFrom < count) {
-                controller.removeMediaItems(removeFrom, count);
+            java.util.HashSet<String> pastAndCurrentIds = new java.util.HashSet<>();
+            int maxKeep = (curIdx != C.INDEX_UNSET) ? Math.min(curIdx, count - 1) : -1;
+            for (int i = 0; i <= maxKeep; i++) {
+                String mid = controller.getMediaItemAt(i).mediaId;
+                if (mid != null && !mid.isEmpty()) pastAndCurrentIds.add(mid);
             }
-            if (!items.isEmpty()) {
-                controller.addMediaItems(items);
+            List<MediaItem> filteredUpcoming = new ArrayList<>();
+            java.util.HashSet<String> addedIds = new java.util.HashSet<>(pastAndCurrentIds);
+            for (MediaItem mi : items) {
+                if (mi.mediaId != null && !addedIds.contains(mi.mediaId)) {
+                    addedIds.add(mi.mediaId);
+                    filteredUpcoming.add(mi);
+                }
+            }
+            int removeFrom = (curIdx != C.INDEX_UNSET) ? (curIdx + 1) : count;
+            // Preserve leading already-buffered upcoming items that match identically to avoid interrupting pre-buffering
+            int matchLen = 0;
+            while (removeFrom + matchLen < count && matchLen < filteredUpcoming.size()) {
+                MediaItem existing = controller.getMediaItemAt(removeFrom + matchLen);
+                MediaItem incoming = filteredUpcoming.get(matchLen);
+                String eId = existing.mediaId;
+                String iId = incoming.mediaId;
+                String eUri = existing.localConfiguration != null ? existing.localConfiguration.uri.toString() : "";
+                String iUri = incoming.localConfiguration != null ? incoming.localConfiguration.uri.toString() : "";
+                if (eId != null && eId.equals(iId) && eUri.equals(iUri)) {
+                    matchLen++;
+                } else {
+                    break;
+                }
+            }
+            int divergeStart = removeFrom + matchLen;
+            if (divergeStart < count) {
+                controller.removeMediaItems(divergeStart, count);
+            }
+            if (matchLen < filteredUpcoming.size()) {
+                controller.addMediaItems(filteredUpcoming.subList(matchLen, filteredUpcoming.size()));
             }
             call.resolve(buildSnapshot(controller));
         });
@@ -512,28 +564,44 @@ public class AurexAudioPlugin extends Plugin {
     @PluginMethod
     public void next(PluginCall call) {
         withController(controller -> {
+            boolean moved = false;
             if (controller.hasNextMediaItem()) {
                 controller.seekToNextMediaItem();
-                controller.prepare();
+                if (controller.getPlaybackState() == Player.STATE_IDLE) {
+                    controller.prepare();
+                }
                 controller.play();
+                moved = true;
             } else if (controller.getRepeatMode() == Player.REPEAT_MODE_ALL && controller.getMediaItemCount() > 0) {
                 controller.seekToDefaultPosition(0);
-                controller.prepare();
+                if (controller.getPlaybackState() == Player.STATE_IDLE) {
+                    controller.prepare();
+                }
                 controller.play();
+                moved = true;
             }
-            call.resolve(buildSnapshot(controller));
+            JSObject snap = buildSnapshot(controller);
+            snap.put("advanced", moved);
+            call.resolve(snap);
         });
     }
 
     @PluginMethod
     public void previous(PluginCall call) {
         withController(controller -> {
-            controller.seekToPrevious();
-            if (!controller.isPlaying() && controller.getMediaItemCount() > 0) {
-                controller.prepare();
+            boolean canHandleNatively = controller.getMediaItemCount() > 0 &&
+                    (controller.getCurrentPosition() > controller.getMaxSeekToPreviousPosition()
+                            || controller.hasPreviousMediaItem());
+            if (canHandleNatively) {
+                controller.seekToPrevious();
+                if (controller.getPlaybackState() == Player.STATE_IDLE) {
+                    controller.prepare();
+                }
                 controller.play();
             }
-            call.resolve(buildSnapshot(controller));
+            JSObject snap = buildSnapshot(controller);
+            snap.put("advanced", canHandleNatively);
+            call.resolve(snap);
         });
     }
 

@@ -256,9 +256,9 @@ public class AurexPlaybackService extends MediaSessionService {
         notificationProvider.setSmallIcon(R.drawable.ic_stat_aurex);
         setMediaNotificationProvider(notificationProvider);
 
-        // Configure HTTP + Disk Cache DataSource compatible with YouTube & Saavn CDN streams
+        // Configure HTTP + Disk Cache DataSource for direct AAC/MP4 CDN streams
         DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
-                .setUserAgent("com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)")
+                .setUserAgent("Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
                 .setConnectTimeoutMs(10000)
                 .setReadTimeoutMs(15000)
                 .setAllowCrossProtocolRedirects(true);
@@ -269,9 +269,9 @@ public class AurexPlaybackService extends MediaSessionService {
                 .setUpstreamDataSourceFactory(upstreamFactory)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
 
-        // Fast-start buffer tuning for rapid Next/Previous notification switches
+        // Fast-start buffer tuning for instantaneous Next/Previous transitions
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15000, 50000, 800, 1500)
+                .setBufferDurationsMs(12000, 45000, 500, 1000)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
 
@@ -321,9 +321,10 @@ public class AurexPlaybackService extends MediaSessionService {
                                 .build();
                         int curIdx = player.getCurrentMediaItemIndex();
                         if (curIdx != C.INDEX_UNSET && curIdx >= 0 && curIdx < player.getMediaItemCount()) {
+                            long resumePos = Math.max(0L, player.getCurrentPosition());
                             Log.w(TAG, "320kbps stream unavailable, falling back to 160kbps for track");
                             player.replaceMediaItem(curIdx, downgraded);
-                            player.seekTo(curIdx, C.TIME_UNSET);
+                            player.seekTo(curIdx, resumePos);
                             player.prepare();
                             player.play();
                             return;
